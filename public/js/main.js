@@ -17,6 +17,7 @@ import {
 } from "./config.js";
 import { SoundEngine } from "./audio.js";
 import { Warehouse } from "./warehouse.js";
+import { createContactAO } from "./contactAO.js";
 import { WarehouseNPCs } from "./npcs.js";
 import { SecurityCameras } from "./cameras.js";
 import { LobbyWing, LOBBY_COORDS } from "./lobby.js";
@@ -121,30 +122,36 @@ const TIER_LABELS = {
 
 // ==================== RENDERER & SCENE ====================
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = 1;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x282b30);
-scene.fog = new THREE.FogExp2(0x2e3136, 0.015);
+scene.environmentIntensity = 0.52;
+const warehouseLayer = new THREE.Group();
+const lobbyLayer = new THREE.Group();
+scene.add(warehouseLayer, lobbyLayer);
 
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 95);
 scene.add(camera);
 
-// Procedural PMREM warehouse reflection map (toggled off on Low graphics for Xiaomi Mi 9!)
+// Only High needs the reflection probe. Cache it across quality changes.
 let envMapTex = null;
-{
+let contactAO = null;
+function createReflectionProbe() {
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x3a3d42);
+  envScene.background = new THREE.Color(0x4a5362);
   const topLight = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 24),
-    new THREE.MeshBasicMaterial({ color: 0xfff0d4, side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(2.4, 22),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 3.5, 4), side: THREE.DoubleSide })
   );
   topLight.position.y = 8;
   topLight.rotation.x = Math.PI * 0.5;
-  envScene.add(topLight);
+  for (const x of [-7, 0, 7]) {
+    const strip = topLight.clone();
+    strip.position.x = x;
+    envScene.add(strip);
+  }
   const sidePink = new THREE.Mesh(
     new THREE.PlaneGeometry(16, 8),
     new THREE.MeshBasicMaterial({ color: 0x8b267d, side: THREE.DoubleSide })
@@ -160,9 +167,13 @@ let envMapTex = null;
   sideCool.rotation.y = -Math.PI * 0.5;
   envScene.add(sideCool);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  envMapTex = pmrem.fromScene(envScene, 0.04).texture;
-  scene.environment = envMapTex;
+  const map = pmrem.fromScene(envScene, 0.04).texture;
   pmrem.dispose();
+  for (const source of [topLight, sidePink, sideCool]) {
+    source.geometry.dispose();
+    source.material.dispose();
+  }
+  return map;
 }
 
 // ==================== PHYSICS WORLD ====================
@@ -191,10 +202,11 @@ world.addContactMaterial(new CANNON.ContactMaterial(physMats.player, physMats.me
 
 // ==================== GAME STATE ====================
 const sound = new SoundEngine();
-const warehouse = new Warehouse(scene, world, physMats);
-const lobby = new LobbyWing(scene, world, physMats);
-const npcs = new WarehouseNPCs(scene);
-const cameras = new SecurityCameras(scene);
+const warehouse = new Warehouse(warehouseLayer, world, physMats, scene);
+const lobby = new LobbyWing(lobbyLayer, world, physMats);
+lobby.buildWarehouseReturnDoor(warehouseLayer);
+const npcs = new WarehouseNPCs(warehouseLayer);
+const cameras = new SecurityCameras(warehouseLayer);
 const policeCutscene = new PoliceCutscene(scene, camera);
 const medicCutscene = new MedicCutscene(scene, camera);
 
@@ -314,7 +326,7 @@ playerBody.addShape(new CANNON.Sphere(0.30), new CANNON.Vec3(0, 1.15, 0));
 playerBody.position.set(LOBBY_COORDS.spawn.x, LOBBY_COORDS.spawn.y, LOBBY_COORDS.spawn.z);
 world.addBody(playerBody);
 
-const cart = new Cart(scene, world, physMats, 1.55, 0, 13.6);
+const cart = new Cart(warehouseLayer, world, physMats, 1.55, 0, 13.6);
 const tsd = new TSDDevice(camera, scene);
 const heldBoost = new HeldBoostRig(camera);
 const raycaster = new THREE.Raycaster();
@@ -512,21 +524,24 @@ function safeRequestPointerLock() {
 function applyGraphicsQuality(q) {
   state.graphicsQuality = q;
   localStorage.setItem("wb_graphics_quality", q);
-  if (q === "low") {
-    renderer.setPixelRatio(1.0);
-    scene.environment = null;
-    scene.fog = null;
-  } else if (q === "medium") {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.4));
-    scene.environment = null;
-    scene.fog = new THREE.FogExp2(0x2e3136, 0.015);
-  } else {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
-    scene.environment = envMapTex;
-    scene.fog = new THREE.FogExp2(0x2e3136, 0.015);
-  }
+  const cap = q === "high" ? 2 : q === "medium" ? 1.4 : 1;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+  if (q === "high" && !envMapTex) envMapTex = createReflectionProbe();
+  scene.environment = q === "high" ? envMapTex : null;
+  scene.fog = q === "low" ? null : new THREE.FogExp2(0x526581, 0.019);
   renderer.setSize(window.innerWidth, window.innerHeight);
+  updateContactAO();
   warehouse.applyGraphicsQuality(q);
+  lobby.applyGraphicsQuality(q);
+}
+function updateContactAO() {
+  // Keep the multisampled scene buffer bounded on very large displays.
+  if (state.graphicsQuality === "high" && canvas.width * canvas.height <= 3840000) {
+    contactAO ??= createContactAO(renderer);
+  } else {
+    contactAO?.dispose();
+    contactAO = null;
+  }
 }
 if (!savedQuality && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || "")) {
   state.graphicsQuality = "medium";
@@ -2257,6 +2272,7 @@ window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  updateContactAO();
 });
 
 window.addEventListener("keydown", (e) => {
@@ -3171,6 +3187,16 @@ let clockAccum = 0;
 let camCheckAccum = 0;
 let gbrNetAccum = 0;
 
+function renderFrame() {
+  // The checkpoint teleports between two closed buildings. Use the actual
+  // camera so cutscenes and respawns also select the correct interior.
+  const inLobby = camera.position.x < (LOBBY_COORDS.kppDoor.x + WAREHOUSE.minX) / 2;
+  warehouseLayer.visible = !inLobby;
+  lobbyLayer.visible = inLobby;
+  if (contactAO) contactAO.render(scene, camera);
+  else renderer.render(scene, camera);
+}
+
 function animate(now) {
   requestAnimationFrame(animate);
   const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -3215,7 +3241,7 @@ function animate(now) {
     heldBoost.setActive(null);
     if (policeCutscene.active) policeCutscene.update(dt, t);
     else medicCutscene.update(dt, t);
-    renderer.render(scene, camera);
+    renderFrame();
     return;
   }
 
@@ -3560,7 +3586,7 @@ function animate(now) {
     });
   }
 
-  renderer.render(scene, camera);
+  renderFrame();
 }
 
 refreshTSDScreen();
