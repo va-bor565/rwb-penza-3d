@@ -1421,6 +1421,8 @@ export class Warehouse {
 
       // Up to 28 visible parcels in a container, including multiplayer sync.
       const fill = new THREE.InstancedMesh(parcelGeometry, parcelMaterial, 28);
+      // Prepare the coloured instance shader even when all bins start empty.
+      fill.setColorAt(0, parcelMaterial.color);
       fill.count = 0;
       fill.visible = false;
       grp.add(fill);
