@@ -2,6 +2,46 @@ import * as THREE from "three";
 
 const box = new THREE.BoxGeometry();
 
+// Three r170 evaluates every point light for every lit pixel, even beyond
+// its cutoff. Keep the original shadow/BRDF code and the unrolled loop.
+// Only touch this game's standard materials, never shared Three shader code.
+function cullPointLights(shader) {
+  if (shader.numPointLights < 2 || THREE.REVISION !== "170") return;
+  const lights = THREE.ShaderChunk.lights_fragment_begin;
+  const begin = "getPointLightInfo( pointLight, geometryPosition, directLight );";
+  const end = "RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );";
+  const start = lights.indexOf(begin);
+  const finish = lights.indexOf(end);
+  if (start < 0 || finish < start) return;
+  const block = `{
+    vec3 toLamp = pointLight.position - geometryPosition;
+    if (dot(geometryNormal, toLamp) > 0.0 &&
+        (pointLight.distance <= 0.0 || dot(toLamp, toLamp) < pointLight.distance * pointLight.distance)) {
+      ${lights.slice(start, finish + end.length)}
+    }
+  }`;
+  shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_begin>",
+    lights.slice(0, start) + block + lights.slice(finish + end.length));
+}
+
+function prepareMaterial(mat) {
+  if (mat?.type === "MeshStandardMaterial" && mat.onBeforeCompile === THREE.Material.prototype.onBeforeCompile) {
+    mat.onBeforeCompile = cullPointLights;
+  }
+}
+
+// Call after placing a fixed set. A moving parent still propagates its world
+// transform to its children, e.g. the platform moves all the lift railings.
+export function prepareInterior(root, moving) {
+  root.traverse(object => {
+    if (Array.isArray(object.material)) object.material.forEach(prepareMaterial);
+    else prepareMaterial(object.material);
+    if (moving.includes(object)) return;
+    object.updateMatrix();
+    object.matrixAutoUpdate = false;
+  });
+}
+
 // Batch fixed details by material. Tuples are [x, y, z, width, height, depth].
 export function addBoxes(parent, material, boxes) {
   const mesh = new THREE.InstancedMesh(box, material, boxes.length);
@@ -14,6 +54,25 @@ export function addBoxes(parent, material, boxes) {
   });
   parent.add(mesh);
   return mesh;
+}
+
+// Both the locker and an active drawer use eight green corner brackets.
+const highlight = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
+export function addCorners(parent, w, h, d, { length, thickness, margin }) {
+  const hw = w / 2 + margin, hh = h / 2 + margin, hd = d / 2 + margin;
+  const corners = [];
+  for (const x of [-1, 1]) {
+    for (const y of [-1, 1]) {
+      for (const z of [-1, 1]) {
+        corners.push(
+          [x * (hw - length / 2), y * hh, z * hd, length, thickness, thickness],
+          [x * hw, y * (hh - length / 2), z * hd, thickness, length, thickness],
+          [x * hw, y * hh, z * (hd - length / 2), thickness, thickness, length]
+        );
+      }
+    }
+  }
+  return addBoxes(parent, highlight, corners);
 }
 
 // Shared soft masks, generated once. Large footprints use a wider penumbra
