@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { createNameplateTexture, createCrateTexture } from "./textures.js";
 import { makeMedicMesh } from "./policeCutscene.js";
+import { prepareInterior } from "./interior.js";
+
+const targetPosition = new THREE.Vector3();
+const boxColor = new THREE.Color();
 
 class RemoteAvatar {
   constructor(scene, data) {
@@ -104,22 +108,43 @@ class RemoteAvatar {
     const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.05, 0.05), new THREE.MeshStandardMaterial({ color: 0xf05a1a }));
     bar.position.set(0, 1.06, 0.48);
     this.cartGroup.add(bar);
-    this.itemBoxSlots = [];
+    // Six fixed slots share one draw. Keep the bounds of a full cart when
+    // the number of parcels shrinks and grows between state packets.
+    this.parcels = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.24, 0.16, 0.24),
+      new THREE.MeshStandardMaterial(), 6
+    );
+    const slot = new THREE.Matrix4();
     for (let i = 0; i < 6; i++) {
-      const b = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.16, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0xffffff })
-      );
-      b.position.set((i % 2 === 0 ? -0.15 : 0.15), 0.86 + Math.floor(i / 2) * 0.13, ((i % 3) - 1) * 0.22);
-      b.visible = false;
-      this.cartGroup.add(b);
-      this.itemBoxSlots.push(b);
+      slot.makeTranslation(i % 2 === 0 ? -0.15 : 0.15, 0.86 + Math.floor(i / 2) * 0.13, ((i % 3) - 1) * 0.22);
+      this.parcels.setMatrixAt(i, slot);
     }
+    this.parcels.computeBoundingSphere();
+    this.updateParcels(data.cart?.items);
+    this.cartGroup.add(this.parcels);
     this.scene.add(this.cartGroup);
+    prepareInterior(this.group, [this.group, this.armL, this.legL, this.legR]);
+    prepareInterior(this.cartGroup, [this.cartGroup]);
     this.walkPhase = 0;
     this.deadTimer = 0;
     this.deadElapsed = 0;
     this.deadPos = null;
+    this.lastBadgeFloor = data.floor || 1;
+  }
+
+  updateParcels(items) {
+    const mesh = this.parcels;
+    mesh.count = Array.isArray(items) ? Math.min(items.length, mesh.instanceMatrix.count) : 0;
+    mesh.visible = mesh.count > 0;
+    if (!mesh.visible) return;
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.setColorAt(i, boxColor.set(items[i]?.broken ? "#dc2626" : items[i]?.color || "#cb11ab"));
+    }
+    mesh.instanceColor.needsUpdate = true;
+  }
+
+  // Most players never use these effects. Build them on first use.
+  createMedicTeam() {
     this.medicOrigin = new THREE.Vector3(-15.2, 0, 17.6);
     this.blood = new THREE.Mesh(
       new THREE.CircleGeometry(0.7, 16),
@@ -143,12 +168,11 @@ class RemoteAvatar {
     this.medicTeam.add(stretcher);
     this.medicTeam.visible = false;
     this.scene.add(this.medicTeam);
-
-    this.lastBadgeFloor = data.floor || 1;
   }
 
   markDead() {
     if (this.deadTimer > 0) return;
+    if (!this.medicTeam) this.createMedicTeam();
     this.deadElapsed = 0;
     this.deadTimer = 8.4;
     this.deadPos = {
@@ -182,6 +206,7 @@ class RemoteAvatar {
 
   applyUpdate(st) {
     this.target = { ...this.target, ...st };
+    if (st.cart) this.updateParcels(st.cart.items);
     if (st.name && st.name !== this.name) {
       this.name = st.name;
       this.refreshBadge();
@@ -301,11 +326,10 @@ class RemoteAvatar {
 
     // Remote laser beam
     if (this.target.scanning && this.target.laserEnd) {
-      const origin = new THREE.Vector3(this.state.x, this.state.y + 1.38, this.state.z);
-      const end = new THREE.Vector3(this.target.laserEnd[0], this.target.laserEnd[1], this.target.laserEnd[2]);
+      const origin = this.laserBeam.position.set(this.state.x, this.state.y + 1.38, this.state.z);
+      const end = targetPosition.fromArray(this.target.laserEnd);
       const dist = Math.max(0.1, origin.distanceTo(end));
       this.laserBeam.visible = true;
-      this.laserBeam.position.copy(origin);
       this.laserBeam.lookAt(end);
       this.laserBeam.scale.set(1, 1, dist);
     } else {
@@ -315,31 +339,33 @@ class RemoteAvatar {
     // Remote cart interpolation
     if (this.target.cart) {
       const c = this.target.cart;
-      this.cartGroup.position.lerp(new THREE.Vector3(c.x, c.y, c.z), k);
+      this.cartGroup.position.lerp(targetPosition.set(c.x, c.y, c.z), k);
       let cy = (c.yaw || 0) - this.cartGroup.rotation.y;
       while (cy > Math.PI) cy -= Math.PI * 2;
       while (cy < -Math.PI) cy += Math.PI * 2;
       this.cartGroup.rotation.y += cy * k;
-      const items = c.items || [];
-      this.itemBoxSlots.forEach((slot, i) => {
-        if (i < items.length) {
-          slot.visible = true;
-          slot.material.color.set(items[i].broken ? "#dc2626" : items[i].color || "#cb11ab");
-        } else {
-          slot.visible = false;
-        }
-      });
     }
   }
 
   dispose() {
-    this.scene.remove(this.group);
-    this.scene.remove(this.laserBeam);
-    this.scene.remove(this.cartGroup);
-    if (this.blood) this.scene.remove(this.blood);
-    if (this.medicTeam) this.scene.remove(this.medicTeam);
-    this.nameSpriteMat.map.dispose();
-    this.nameSpriteMat.dispose();
+    // Cloned limbs share resources within this avatar. Sprite geometry is
+    // shared globally by Three, so only dispose geometry owned by meshes.
+    const resources = new Set();
+    for (const root of [this.group, this.laserBeam, this.cartGroup, this.blood, this.medicTeam]) {
+      if (!root) continue;
+      this.scene.remove(root);
+      root.traverse(obj => {
+        if (obj.isMesh) resources.add(obj.geometry);
+        if (obj.isInstancedMesh) resources.add(obj);
+        if (!obj.material) return;
+        const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const material of materials) {
+          if (material.map) resources.add(material.map);
+          resources.add(material);
+        }
+      });
+    }
+    for (const resource of resources) resource.dispose();
   }
 }
 
@@ -391,21 +417,20 @@ export class MultiplayerClient {
     if (msg.type === "welcome") {
       this.id = msg.id;
       this.name = msg.player.name;
-      // Spawn existing players
-      for (const p of msg.players || []) {
-        this.upsertRemote(p);
+      // Reconnects can miss leave events. Keep only the current roster.
+      const players = msg.players || [];
+      const online = new Set(players.map(p => p.id));
+      for (const id of this.remotes.keys()) {
+        if (!online.has(id)) this.removeRemote(id);
       }
+      for (const p of players) this.upsertRemote(p);
       if (this.cb.onWelcome) this.cb.onWelcome(msg);
     } else if (msg.type === "player_join") {
       this.upsertRemote(msg.player);
       if (this.cb.onEvent && msg.event) this.cb.onEvent(msg.event);
       if (this.cb.onRosterChange) this.cb.onRosterChange();
     } else if (msg.type === "player_leave") {
-      const av = this.remotes.get(msg.id);
-      if (av) {
-        av.dispose();
-        this.remotes.delete(msg.id);
-      }
+      this.removeRemote(msg.id);
       if (this.cb.onEvent && msg.event) this.cb.onEvent(msg.event);
       if (this.cb.onRosterChange) this.cb.onRosterChange();
     } else if (msg.type === "player_state") {
@@ -449,6 +474,11 @@ export class MultiplayerClient {
     } else {
       this.remotes.set(data.id, new RemoteAvatar(this.scene, data));
     }
+  }
+
+  removeRemote(id) {
+    this.remotes.get(id)?.dispose();
+    this.remotes.delete(id);
   }
 
   send(payload) {
