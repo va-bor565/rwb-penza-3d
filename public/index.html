@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#140c1e" />
+  <title>RWB PENZA 3D — Симулятор склада Wildberries</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three.module.js",
+        "cannon-es": "/vendor/cannon-es.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Minimal top-left HUD badge -->
+  <div id="hud-top">
+    <div class="hud-chip hud-balance" id="hud-balance">0 ₽</div>
+    <div class="hud-chip" id="hud-loc">Э1 • АТРИУМ</div>
+    <div class="hud-chip hud-online" id="hud-online">● 1 онлайн</div>
+  </div>
+
+  <!-- Live task pill (compact, fades nicely while TSD is zoomed) -->
+  <div id="hud-task">
+    <div class="hud-task-label" id="hud-task-label">ОТБОР • ЯЧЕЙКА (МХ)</div>
+    <div class="hud-task-addr" id="hud-task-addr">Загрузка...</div>
+    <div class="hud-task-item" id="hud-task-item">—</div>
+    <div class="hud-task-step" id="hud-task-step">1. Найди ячейку и пикни QR</div>
+  </div>
+
+  <!-- Compass arrow (toggleable in TSD settings) -->
+  <div id="compass-wrap">
+    <div id="compass-arrow">▲</div>
+    <div id="compass-dist">0 м</div>
+  </div>
+
+  <!-- Center crosshair & contextual hover prompt -->
+  <div id="crosshair"></div>
+  <div id="prompt-pill"></div>
+
+  <!-- Charge bar when holding LMB to throw -->
+  <div id="throw-bar-wrap"><div id="throw-bar-fill"></div></div>
+
+  <!-- Live multiplayer & fine feed -->
+  <div id="toast-feed"></div>
+
+  <!-- Flash alert banner (Fine / Payout / Scan OK) -->
+  <div id="big-banner"></div>
+
+  <!-- Right-side Fullscreen button (great for Android/iPhone & PC!) -->
+  <button id="fullscreen-btn" title="На весь экран">⛶</button>
+
+  <!-- Clickable hotspot over lowered 3D TSD -->
+  <button id="tsd-hotspot" title="Открыть ТСД (TAB)">ТСД [TAB]</button>
+
+  <!-- Mobile Controls (auto-shown on phone/tablet or manual mode in TSD Settings) -->
+  <div id="mobile-controls" class="hidden">
+    <div id="mobile-joy-base">
+      <div id="mobile-joy-knob"></div>
+    </div>
+    <div id="mobile-actions">
+      <div class="mob-row">
+        <button id="mob-btn-rot" class="mob-btn small" title="Крутить товар">↻</button>
+        <button id="mob-btn-jump" class="mob-btn small" title="Прыжок">⤒</button>
+        <button id="mob-btn-e" class="mob-btn accent" title="Взаимодействие (E)">E</button>
+      </div>
+      <div class="mob-row">
+        <button id="mob-btn-scan" class="mob-btn scan" title="Лазер ТСД">СКАН</button>
+        <button id="mob-btn-act" class="mob-btn act" title="Ящик / взять / положить (удерж. бросок)">ВЗЯТЬ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Controls strip at bottom-left -->
+  <div id="hud-controls">
+    <span><b>WASD</b> ходить</span>
+    <span><b>Shift</b> бег</span>
+    <span><b>LMB</b> ящик / взять / положить (удерж. → бросок)</span>
+    <span><b>R+мышь / Q</b> крутить</span>
+    <span><b>ПКМ / F</b> лазер ТСД</span>
+    <span><b>E</b> тележка / лифт / стол / гофра</span>
+    <span><b>TAB</b> ТСД (Роли)</span>
+  </div>
+
+  <!-- Interactive Zoomed-in TSD Overlay (full rugged handheld shell matching user's photo!) -->
+  <div id="tsd-overlay" class="hidden">
+    <div id="tsd-shell">
+      <div class="tsd-side-btn left" title="Сканировать (ПКМ / F)"></div>
+      <div class="tsd-side-btn right" title="Сканировать (ПКМ / F)"></div>
+      <div id="tsd-screen">
+        <div class="tsd-statusbar">
+          <span id="tsd-clock">04:20</span>
+          <span id="tsd-conn">WS ● 1</span>
+          <span>LTE 84%</span>
+        </div>
+        <div class="tsd-header">
+          <button class="tsd-hdr-btn" id="tsd-btn-home" title="Главное меню">⌂</button>
+          <div class="tsd-hdr-title">AllegroClient-WB</div>
+          <div class="tsd-hdr-bal" id="tsd-hdr-bal">0 ₽</div>
+        </div>
+        <div id="tsd-body" class="tsd-body"></div>
+        <div class="tsd-android-nav">
+          <button id="tsd-nav-back" title="Назад">‹</button>
+          <button id="tsd-nav-home" title="Домой">⌂</button>
+          <button id="tsd-nav-close" title="Убрать ТСД (ESC / TAB)">✕ Убрать</button>
+        </div>
+      </div>
+      <div class="tsd-keypad">
+        <div class="kp-top-row">
+          <button class="kp-dark" data-kp="task">P1</button>
+          <button class="kp-scan" id="tsd-kp-scan" title="Закрыть и включить скан">SCAN</button>
+          <button class="kp-dark" data-kp="online">P2</button>
+        </div>
+        <div class="kp-num-grid">
+          <span class="kp-white">1</span><span class="kp-white">2</span><span class="kp-white">3</span>
+          <span class="kp-white">4</span><span class="kp-white">5</span><span class="kp-white">6</span>
+          <span class="kp-white">7</span><span class="kp-white">8</span><span class="kp-white">9</span>
+          <span class="kp-white">.</span><span class="kp-white">0</span><button class="kp-white" id="tsd-kp-ent">ENT</button>
+        </div>
+        <div class="kp-bot-row">
+          <span class="kp-col orange"></span>
+          <span class="kp-col blue"></span>
+          <span class="kp-col grey">SHIFT</span>
+          <button class="kp-col red" id="tsd-kp-close" title="Убрать ТСД">⏻</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Supervisor Desk directive dialog when called for broken item -->
+  <div id="supervisor-modal" class="hidden">
+    <div class="sup-card">
+      <div class="wb-badge" style="background:#dc2626;">СТОЛ СТАРШИХ • РАЗБОР БРАКА</div>
+      <h2 id="sup-title">Старший смены</h2>
+      <p id="sup-text"></p>
+      <button id="sup-ok-btn" class="start-btn" style="padding:10px;font-size:15px;">ПОНЯЛ, НЕСУ В ГОФРУ</button>
+    </div>
+  </div>
+
+  <!-- ГБР Confrontation Dialogue (can apologize OR tell him off and get dragged by the ears!) -->
+  <div id="gbr-modal" class="hidden">
+    <div class="sup-card" style="border-color:#facc15;">
+      <div class="wb-badge" style="background:#111317;color:#facc15;border:1px solid #facc15;">ГБР • ЗАДЕРЖАНИЕ</div>
+      <h2 id="gbr-title">ГБР орёт на тебя:</h2>
+      <p id="gbr-text"></p>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button id="gbr-calm-btn" class="tsd-btn green" style="padding:11px;font-size:14px;">Ладно, братан, иду к старшим</button>
+        <button id="gbr-rage-btn" class="tsd-btn" style="background:#dc2626;padding:11px;font-size:14px;">Послать его нахуй</button>
+      </div>
+      <div style="margin-top:8px;font-size:11px;color:#fca5a5;">Если пошлёшь — слетит вся волна (+ штраф -500 ₽) и потащит за уши!</div>
+    </div>
+  </div>
+
+  <!-- Active boost / police wanted countdown pills -->
+  <div id="buff-bar"></div>
+
+  <!-- Minecraft-style 4-slot hotbar: [1] TSD/Phone + [2][3][4] contraband boosts -->
+  <div id="hotbar">
+    <button class="hb-slot active" data-slot="0"><span class="hb-key">1</span><span class="hb-icon" id="hb-icon-0">📱</span><span class="hb-lbl" id="hb-lbl-0">Телефон</span></button>
+    <button class="hb-slot" data-slot="1"><span class="hb-key">2</span><span class="hb-icon" id="hb-icon-1"></span><span class="hb-lbl" id="hb-lbl-1">Пусто</span></button>
+    <button class="hb-slot" data-slot="2"><span class="hb-key">3</span><span class="hb-icon" id="hb-icon-2"></span><span class="hb-lbl" id="hb-lbl-2">Пусто</span></button>
+    <button class="hb-slot" data-slot="3"><span class="hb-key">4</span><span class="hb-icon" id="hb-icon-3"></span><span class="hb-lbl" id="hb-lbl-3">Пусто</span></button>
+  </div>
+
+  <!-- Locker Modal (change clothes + stash boosts) -->
+  <div id="locker-modal" class="hidden game-modal">
+    <div class="sup-card" style="border-color:#22c55e;">
+      <div class="wb-badge" style="background:#16a34a;">МОЙ ШКАФЧИК</div>
+      <h2>Гардероб и тайник</h2>
+      <div id="locker-body"></div>
+      <button id="locker-close-btn" class="tsd-btn" style="margin-top:10px;background:#334155;">Закрыть</button>
+    </div>
+  </div>
+
+  <!-- Shady Trenchcoat Dealer Shop Modal -->
+  <div id="shop-modal" class="hidden game-modal">
+    <div class="sup-card" style="border-color:#a855f7;width:min(470px,94vw);">
+      <div class="wb-badge" style="background:#111216;color:#facc15;border:1px solid #facc15;">БАРЫГА • ЧЁРНЫЙ ПЛАЩ</div>
+      <h2>«Тсс… бери, пока охрана не видит»</h2>
+      <div style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">Твой счёт: <b id="shop-bal" style="color:#4ade80;">0 ₽</b> · С собой можно унести до <b>3 вещей</b> (остальное в шкафчик).</div>
+      <div id="shop-items"></div>
+      <button id="shop-close-btn" class="tsd-btn" style="margin-top:10px;background:#334155;">Уйти</button>
+    </div>
+  </div>
+
+  <!-- KPP Guard Smuggling Mini-Game Modal -->
+  <div id="kpp-modal" class="hidden game-modal">
+    <div class="sup-card" style="border-color:#ff2ea6;">
+      <div class="wb-badge" style="background:#ff2ea6;">КПП ОХРАНА • ДОСМОТР</div>
+      <h2>Пронос запрещёнки (<span id="kpp-step">1/1</span>)</h2>
+      <p style="font-size:13px;margin-bottom:10px;">Жми <b>ПРОБЕЛ</b> или кнопку ниже, когда бегунок в <b style="color:#4ade80;">ЗЕЛЁНОЙ ЗОНЕ</b>!</p>
+      <div class="kpp-bar-wrap">
+        <div class="kpp-zone" id="kpp-zone"></div>
+        <div class="kpp-needle" id="kpp-needle"></div>
+      </div>
+      <button id="kpp-hit-btn" class="start-btn" style="margin-top:14px;padding:12px;font-size:16px;">ПРОСКОЧИТЬ! [SPACE]</button>
+    </div>
+  </div>
+
+  <!-- ГБР Caught Holding Contraband Boost Modal -->
+  <div id="gbr-boost-modal" class="hidden game-modal">
+    <div class="sup-card" style="border-color:#facc15;">
+      <div class="wb-badge" style="background:#111317;color:#facc15;border:1px solid #facc15;">ГБР • ЗАПРЕЩЁНКА В РУКАХ</div>
+      <h2>«ЭТО ЧЁ У ТЕБЯ В РУКАХ?!»</h2>
+      <p id="gbr-boost-text"></p>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button id="gbr-boost-pay" class="tsd-btn green" style="padding:11px;font-size:14px;">Откупиться (800 ₽)</button>
+        <button id="gbr-boost-beat" class="tsd-btn" style="background:#dc2626;padding:11px;font-size:14px;">Послать (получить пизды)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Police Arrival Cutscene Modal (3 minutes after killing someone!) -->
+  <div id="police-modal" class="hidden game-modal">
+    <div class="police-siren-bg"></div>
+    <div class="sup-card" style="position:relative;border-color:#3b82f6;z-index:2;">
+      <div class="wb-badge" style="background:linear-gradient(90deg,#dc2626,#2563eb);">🚨 ПОЛИЦИЯ ПРИЕХАЛА! 🚨</div>
+      <h2>«ЛИЦОМ В ПОЛ, РУКИ ЗА СПИНУ!»</h2>
+      <p id="police-text">На склад приехал наряд ППС! Тебя пакуют в бобик за стрельбу на RWB PENZA.</p>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button id="police-bribe-btn" class="tsd-btn green" style="padding:11px;font-size:14px;">Откупиться (3 500 ₽)</button>
+        <button id="police-jail-btn" class="tsd-btn" style="background:#1d4ed8;padding:11px;font-size:14px;">Сесть на нары</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Personal Smartphone Overlay (desktop home screen -> Сбер & Настройки) when in civilian clothes / foyer! -->
+  <div id="phone-overlay" class="hidden game-modal">
+    <div id="phone-shell">
+      <div class="tsd-statusbar">
+        <span id="ph-clock">06:45</span>
+        <span>5G</span>
+        <span>96%</span>
+      </div>
+      <div id="phone-body"></div>
+      <div class="tsd-android-nav">
+        <button id="ph-nav-home" title="Домой">⌂</button>
+        <button id="ph-nav-close" title="Убрать телефон">✕ Убрать</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cutscene fade curtain & "5 ЛЕТ СПУСТЯ…" caption -->
+  <div id="cutscene-fade" class="hidden"><div id="cutscene-caption"></div></div>
+
+  <!-- Entry / Pause overlay -->
+  <div id="start-overlay">
+    <div class="start-card">
+      <div class="wb-badge">WILDBERRIES • ПЕНЗА МЕЗОНИН 3D</div>
+      <h1>МЕЗОНИН<br />ОТБОР ТОВАРА</h1>
+      <p class="start-sub">
+        Открой ТСД (<b>TAB</b> → <b>Роли</b> → <b>Сборка</b>), отсканируй спец-QR на 1 этаже,
+        бери тележку, ищи ячейку <b>ПЗ1.02.03.05.02</b>, выдвигай ящик (<b>LMB</b>), крути товар и пикай ШК!
+        Сломал? Старшие ждут у стола и скажут номер <b>БРАК-ГОФРЫ</b>.
+      </p>
+      <div class="start-name-row">
+        <label for="start-name-input">Позывной работника:</label>
+        <input id="start-name-input" type="text" maxlength="20" placeholder="Например: Ванёк_228" />
+      </div>
+      <button id="start-btn" class="start-btn">НАЧАТЬ СМЕНУ</button>
+      <div class="start-hint">
+        <b>WASD</b> бег · <b>E</b> тележка (глядя на неё) / лифт / стол / гофра ·
+        <b>LMB</b> выдвинуть ящик / положить (удержи 0.4с → бросок) · <b>R+мышь / Q</b> крутить · <b>ПКМ / F</b> лазер · <b>TAB</b> ТСД
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.env
+*.log
+start_ngrok.bat
+start.bat
