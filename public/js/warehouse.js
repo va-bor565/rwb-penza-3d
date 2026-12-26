@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
-import { addBoxes, addContactShadow, addSpill } from "./interior.js";
+import { addBoxes, addContactShadow, addCorners, addSpill } from "./interior.js";
 import { createFloorLighting, projectFloorUV, aisleLightsZ, atriumLightsX, atriumLightsZ } from "./floorLighting.js";
 import {
   WAREHOUSE,
@@ -130,7 +130,12 @@ export class Warehouse {
     this.buildAtriumDetails();
     this.buildRailingsAndStairs();
     this.buildCargoLift();
+    this.racks = new THREE.Group();
+    this.scene.add(this.racks);
     this.buildShelvingAndCrates();
+    this.rackBounds = new THREE.Box3().setFromObject(this.racks);
+    this.frustum = new THREE.Frustum();
+    this.viewProjection = new THREE.Matrix4();
     this.buildStartQRStand();
     this.buildGofras();
     this.buildSupervisorDesk();
@@ -271,12 +276,11 @@ export class Warehouse {
     roof.position.set(cx, ROOF_Y + 0.15, cz);
     this.scene.add(roof);
 
-    const beamGeo = new THREE.BoxGeometry(wTotal, 0.28, 0.24);
+    const beams = [];
     for (let z = -11; z <= 18; z += 5.5) {
-      const b = new THREE.Mesh(beamGeo, this.sharedMats.steel);
-      b.position.set(0, ROOF_Y - 0.14, z);
-      this.scene.add(b);
+      beams.push([0, ROOF_Y - 0.14, z, wTotal, 0.28, 0.24]);
     }
+    addBoxes(this.scene, this.sharedMats.steel, beams);
 
     const wallH = ROOF_Y + 0.4;
     const walls = [
@@ -292,13 +296,12 @@ export class Warehouse {
       addStaticBox(this.world, wx, wy, wz, ww, wh, wd, this.physMats.wall);
     }
 
-    const colGeo = new THREE.BoxGeometry(0.24, ROOF_Y, 0.24);
+    const columns = [];
     for (const x of COLUMN_X) {
-      const col = new THREE.Mesh(colGeo, this.sharedMats.steel);
-      col.position.set(x, ROOF_Y * 0.5, WAREHOUSE.mezzFrontZ);
-      this.scene.add(col);
+      columns.push([x, ROOF_Y * 0.5, WAREHOUSE.mezzFrontZ, 0.24, ROOF_Y, 0.24]);
       addContactShadow(this.scene, 1.65, 1.45).position.set(x, 0.013, WAREHOUSE.mezzFrontZ);
     }
+    addBoxes(this.scene, this.sharedMats.steel, columns);
 
     const wbBanner = new THREE.Mesh(
       new THREE.PlaneGeometry(10.5, 2.6),
@@ -422,15 +425,19 @@ export class Warehouse {
   }
 
   addFloorSlab(x, y, z, w, h, d, topMat, underMat) {
-    const mats = [
-      this.sharedMats.steel,
-      this.sharedMats.steel,
-      topMat,
-      underMat,
-      this.sharedMats.steel,
-      this.sharedMats.steel,
-    ];
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mats);
+    // BoxGeometry emits +X, -X, +Y, -Y, +Z, -Z. Pack the four steel
+    // edges into a single draw and keep the original UVs on both faces.
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const indices = geo.index.array;
+    const horizontal = indices.slice(12, 24);
+    indices.copyWithin(12, 24);
+    indices.set(horizontal, 24);
+    geo.clearGroups();
+    geo.addGroup(0, 24, 0);
+    geo.addGroup(24, 6, 1);
+    geo.addGroup(30, 6, 2);
+    const mesh = new THREE.Mesh(geo, [this.sharedMats.steel, topMat, underMat]);
+    mesh.renderOrder = -2; // Early depth rejection between floors.
     mesh.position.set(x, y, z);
     if (topMat.lightMap) this.alignDeck(mesh);
     this.scene.add(mesh);
@@ -466,6 +473,7 @@ export class Warehouse {
         opacity: 0.06,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
       })
     );
     meshPanel.rotation.y = Math.PI * 0.5;
@@ -755,6 +763,19 @@ export class Warehouse {
     this.liftBody.velocity.set(0, velY, 0);
   }
 
+  updateRackVisibility(camera) {
+    // The bounding spheres of full-width rack batches reach behind the
+    // player. Test the tight box once before visiting the individual batches.
+    if (this.rackBounds.containsPoint(camera.position)) {
+      this.racks.visible = true;
+      return;
+    }
+    camera.updateWorldMatrix(true, false);
+    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProjection);
+    this.racks.visible = this.frustum.intersectsBox(this.rackBounds);
+  }
+
   buildShelvingAndCrates() {
     const crateMidGeo = new THREE.BoxGeometry(0.62, 0.36, 0.68);
     const crateKgtGeo = new THREE.BoxGeometry(0.68, 0.50, 0.72);
@@ -789,7 +810,7 @@ export class Warehouse {
       map: createRackBackTexture(WAREHOUSE.baysPerSide), roughness: 0.76, metalness: 0.18,
     });
     const backs = new THREE.InstancedMesh(backWallGeo, backWallMat, FLOORS.length * BLOCK_ROWS.length * 2);
-    this.scene.add(backs);
+    this.racks.add(backs);
     let backIndex = 0;
 
     let rng = 1337;
@@ -815,7 +836,7 @@ export class Warehouse {
         const batch = new THREE.InstancedMesh(qrGeo, material, count);
         batch.count = 0;
         qrBatches.set(key, batch);
-        this.scene.add(batch);
+        this.racks.add(batch);
       }
     }
 
@@ -827,7 +848,7 @@ export class Warehouse {
       const batch = new THREE.InstancedMesh(sectionPlaqueGeo, material, BLOCK_ROWS.length * FLOORS.length);
       batch.count = 0;
       sections[s] = batch;
-      this.scene.add(batch);
+      this.racks.add(batch);
     }
 
     for (const f of FLOORS) {
@@ -842,7 +863,7 @@ export class Warehouse {
           })
         );
         aisleSign.position.set(rowDef.centerX, fy + 2.94, WAREHOUSE.rackFrontZ + 0.25);
-        this.scene.add(aisleSign);
+        this.racks.add(aisleSign);
         for (const offset of [-0.87, 0.87]) {
           headers.push([rowDef.centerX + offset, fy + 3.32, WAREHOUSE.rackFrontZ + 0.2, 0.032, 0.56, 0.04]);
         }
@@ -916,10 +937,12 @@ export class Warehouse {
               qr.rotation.y = dir === 1 ? Math.PI * 0.5 : -Math.PI * 0.5;
               qr.userData = { isCellQR: true, cellCode: code, addr };
               qr.visible = false;
-              qr.updateMatrix();
+              // Raycaster reads matrixWorld even when a mesh is detached.
+              // Both warehouse roots are identity transforms. Only mount the
+              // active label, so 720 fixed targets need no per-frame traversal.
+              qr.updateMatrixWorld(true);
               const index = batch.count++;
               batch.setMatrixAt(index, qr.matrix);
-              this.scene.add(qr);
 
               this.scannableCells.set(code, {
                 code,
@@ -979,11 +1002,11 @@ export class Warehouse {
       }
     }
 
-    addBoxes(this.scene, this.sharedMats.orange, ledges);
-    addBoxes(this.scene, this.sharedMats.steelDark, headers);
-    addBoxes(this.scene, this.sharedMats.yellow, feet);
-    addBoxes(this.scene, this.sharedMats.steel, uprights);
-    addBoxes(this.scene, this.sharedMats.steelDark, boards);
+    addBoxes(this.racks, this.sharedMats.orange, ledges);
+    addBoxes(this.racks, this.sharedMats.steelDark, headers);
+    addBoxes(this.racks, this.sharedMats.yellow, feet);
+    addBoxes(this.racks, this.sharedMats.steel, uprights);
+    addBoxes(this.racks, this.sharedMats.steelDark, boards);
 
     const crateDefs = [
       ["dark", "#465564", crateMidGeo, 1],
@@ -1016,7 +1039,7 @@ export class Warehouse {
         if (!this.cellInstRefs.has(rec.code)) this.cellInstRefs.set(rec.code, []);
         this.cellInstRefs.get(rec.code).push({ inst, idx: i, origMatrix });
       });
-      this.scene.add(inst);
+      this.racks.add(inst);
     }
   }
 
@@ -1092,31 +1115,8 @@ export class Warehouse {
     handle.position.set(0, h - 0.06, d * 0.5 + 0.012);
     grp.add(handle);
 
-    // Sleek glowing corner-bracket highlight around active pull-out crate (desktop-icon selection style!)
-    const cornerMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
-    const cLen = 0.085;
-    const ct = 0.016;
-    const hw = w * 0.5 + 0.016;
-    const hh = h * 0.5 + 0.016;
-    const hd = d * 0.5 + 0.016;
-    const cGrp = new THREE.Group();
-    cGrp.position.y = h * 0.5;
-    for (const sx of [-1, 1]) {
-      for (const sy of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          const bx = new THREE.Mesh(new THREE.BoxGeometry(cLen, ct, ct), cornerMat);
-          bx.position.set(sx * (hw - cLen * 0.5), sy * hh, sz * hd);
-          cGrp.add(bx);
-          const by = new THREE.Mesh(new THREE.BoxGeometry(ct, cLen, ct), cornerMat);
-          by.position.set(sx * hw, sy * (hh - cLen * 0.5), sz * hd);
-          cGrp.add(by);
-          const bz = new THREE.Mesh(new THREE.BoxGeometry(ct, ct, cLen), cornerMat);
-          bz.position.set(sx * hw, sy * hh, sz * (hd - cLen * 0.5));
-          cGrp.add(bz);
-        }
-      }
-    }
-    grp.add(cGrp);
+    const corners = addCorners(grp, w, h, d, { length: 0.085, thickness: 0.016, margin: 0.016 });
+    corners.position.y = h * 0.5;
 
     // Crisp Penza address sticker reusing pre-allocated texture/material (ZERO hitch on scan!)
     this.repaintPullCrateLabel(formatAddress(addr), isKgt ? "КГТ ЯЩИК" : "ЯЧЕЙКА");
@@ -1198,6 +1198,7 @@ export class Warehouse {
   setTargetCellHighlight(code, addr = null) {
     if (this.activeTargetCellCode && this.scannableCells.has(this.activeTargetCellCode)) {
       const prev = this.scannableCells.get(this.activeTargetCellCode);
+      prev.mesh.removeFromParent();
       prev.mesh.visible = false;
       prev.batch.setMatrixAt(prev.index, prev.mesh.matrix);
       prev.batch.instanceMatrix.needsUpdate = true;
@@ -1224,6 +1225,7 @@ export class Warehouse {
       cur.batch.setMatrixAt(cur.index, new THREE.Matrix4().makeScale(0, 0, 0));
       cur.batch.instanceMatrix.needsUpdate = true;
       cur.mesh.visible = true;
+      this.scene.add(cur.mesh);
       this.cellBeacon.visible = true;
       this.cellBeacon.position.set(
         cur.worldPos.frontX + cur.worldPos.dir * 0.24,
@@ -1329,6 +1331,17 @@ export class Warehouse {
     zoneSign.position.set(8.3, 3.2, 13.0);
     this.scene.add(zoneSign);
 
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.3 });
+    const wheelGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.06, 14);
+    wheelGeo.rotateZ(Math.PI * 0.5);
+    const parcelGeometry = new THREE.BoxGeometry();
+    const parcelMaterial = new THREE.MeshStandardMaterial({ roughness: 0.7 });
+    const total = WAREHOUSE.gofras.length + WAREHOUSE.defectGofras.length;
+    const wheels = new THREE.InstancedMesh(wheelGeo, wheelMat, 4 * total);
+    const wheel = new THREE.Matrix4();
+    let wheelIndex = 0;
+    this.scene.add(wheels);
+
     const buildOneGofra = (def, idx, isDefect) => {
       const grp = new THREE.Group();
       grp.position.set(def.x, 0, def.z);
@@ -1344,45 +1357,33 @@ export class Warehouse {
         color: isDefect ? 0x4c0d0d : 0x0b2a82,
         roughness: 0.7,
       });
-      const wheelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.3 });
 
       const dolly = new THREE.Mesh(new THREE.BoxGeometry(size + 0.06, 0.07, size + 0.06), this.sharedMats.wood);
       dolly.position.y = baseH - 0.035;
       grp.add(dolly);
 
-      const wheelGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.06, 14);
-      wheelGeo.rotateZ(Math.PI * 0.5);
+      grp.updateMatrix();
       for (const wx of [-0.46, 0.46]) {
         for (const wz of [-0.46, 0.46]) {
-          const w = new THREE.Mesh(wheelGeo, wheelMat);
-          w.position.set(wx, 0.08, wz);
-          grp.add(w);
+          wheel.makeTranslation(wx, 0.08, wz).premultiply(grp.matrix);
+          wheels.setMatrixAt(wheelIndex++, wheel);
         }
       }
 
-      const back = new THREE.Mesh(new THREE.BoxGeometry(size, wallH, wallT), mat);
-      back.position.set(0, baseH + wallH * 0.5, -size * 0.5 + wallT * 0.5);
-      grp.add(back);
-
-      const left = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, size), mat);
-      left.position.set(-size * 0.5 + wallT * 0.5, baseH + wallH * 0.5, 0);
-      grp.add(left);
-
-      const right = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, size), mat);
-      right.position.set(size * 0.5 - wallT * 0.5, baseH + wallH * 0.5, 0);
-      grp.add(right);
-
-      const frontLow = new THREE.Mesh(new THREE.BoxGeometry(size, wallH * 0.68, wallT), mat);
-      frontLow.position.set(0, baseH + wallH * 0.34, size * 0.5 - wallT * 0.5);
-      grp.add(frontLow);
-
+      const edge = (size - wallT) * 0.5;
+      const centerY = baseH + wallH * 0.5;
       const wingW = size * 0.28;
       const wingH = wallH * 0.34;
+      const panels = [
+        [0, centerY, -edge, size, wallH, wallT],
+        [-edge, centerY, 0, wallT, wallH, size],
+        [edge, centerY, 0, wallT, wallH, size],
+        [0, baseH + wallH * 0.34, edge, size, wallH * 0.68, wallT],
+      ];
       for (const sx of [-1, 1]) {
-        const wing = new THREE.Mesh(new THREE.BoxGeometry(wingW, wingH, wallT), mat);
-        wing.position.set(sx * (size * 0.5 - wingW * 0.5), baseH + wallH * 0.68 + wingH * 0.5, size * 0.5 - wallT * 0.5);
-        grp.add(wing);
+        panels.push([sx * (size - wingW) / 2, baseH + wallH * 0.68 + wingH / 2, edge, wingW, wingH, wallT]);
       }
+      addBoxes(grp, mat, panels);
 
       const floorIn = new THREE.Mesh(new THREE.PlaneGeometry(size - 0.1, size - 0.1), innerMat);
       floorIn.rotation.x = -Math.PI * 0.5;
@@ -1411,11 +1412,18 @@ export class Warehouse {
           transparent: true,
           opacity: 0.2,
           side: THREE.DoubleSide,
+          forceSinglePass: true,
         })
       );
       glowRing.rotation.x = -Math.PI * 0.5;
       glowRing.position.y = 0.018;
       grp.add(glowRing);
+
+      // Up to 28 visible parcels in a container, including multiplayer sync.
+      const fill = new THREE.InstancedMesh(parcelGeometry, parcelMaterial, 28);
+      fill.count = 0;
+      fill.visible = false;
+      grp.add(fill);
 
       this.scene.add(grp);
 
@@ -1435,7 +1443,7 @@ export class Warehouse {
         label: def.label,
         group: grp,
         glowRing,
-        fillMeshes: [],
+        fill,
         count: 0,
       };
     };
@@ -1448,23 +1456,29 @@ export class Warehouse {
     const g = isDefect ? this.defectGofras[gofraIdx] : this.gofras[gofraIdx];
     if (!g) return;
     const nextCount = countOverride !== null ? countOverride : g.count + 1;
-    while (g.fillMeshes.length < Math.min(nextCount, 28)) {
-      const i = g.fillMeshes.length;
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24 + Math.random() * 0.14, 0.14 + Math.random() * 0.12, 0.22 + Math.random() * 0.12),
-        new THREE.MeshStandardMaterial({ color: isDefect ? "#dc2626" : (i % 3 === 0 ? colorHex : "#c89660"), roughness: 0.7 })
-      );
-      const layer = Math.floor(i / 6);
+    g.count = nextCount;
+    const { fill } = g;
+    const count = THREE.MathUtils.clamp(Math.floor(nextCount), 0, fill.instanceMatrix.count);
+    if (fill.count === count) return;
+    const box = new THREE.Object3D();
+    const color = new THREE.Color();
+    for (let i = fill.count; i < count; i++) {
+      box.scale.set(0.24 + Math.random() * 0.14, 0.14 + Math.random() * 0.12, 0.22 + Math.random() * 0.12);
       box.position.set(
         (Math.random() - 0.5) * 0.75,
-        0.3 + layer * 0.16,
+        0.3 + Math.floor(i / 6) * 0.16,
         (Math.random() - 0.5) * 0.75
       );
       box.rotation.set(Math.random() * 0.5, Math.random() * 3.14, Math.random() * 0.5);
-      g.group.add(box);
-      g.fillMeshes.push(box);
+      box.updateMatrix();
+      fill.setMatrixAt(i, box.matrix);
+      fill.setColorAt(i, color.set(isDefect ? "#dc2626" : (i % 3 === 0 ? colorHex : "#c89660")));
     }
-    g.count = nextCount;
+    fill.count = count;
+    fill.visible = count > 0;
+    fill.boundingSphere = null;
+    fill.instanceMatrix.needsUpdate = true;
+    if (fill.instanceColor) fill.instanceColor.needsUpdate = true;
   }
 
   buildSupervisorDesk() {
@@ -1484,11 +1498,8 @@ export class Warehouse {
     frontPanel.position.set(0, (deskH - 0.06) * 0.5, -deskD * 0.5 + 0.08);
     grp.add(frontPanel);
 
-    for (const lx of [-deskW * 0.5 + 0.1, deskW * 0.5 - 0.1]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, deskH, deskD - 0.08), this.sharedMats.steelDark);
-      leg.position.set(lx, deskH * 0.5, 0);
-      grp.add(leg);
-    }
+    const fittings = [-1, 1].map(side =>
+      [side * (deskW / 2 - 0.1), deskH / 2, 0, 0.08, deskH, deskD - 0.08]);
 
     const mat = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.01, 0.55), this.sharedMats.wbMagenta);
     mat.position.set(0, deskH + 0.035, 0.15);
@@ -1497,9 +1508,7 @@ export class Warehouse {
     const monTex = createMonitorTexture();
     const monScreenMat = new THREE.MeshBasicMaterial({ map: monTex });
     for (const mx of [-0.52, 0.36]) {
-      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.14), this.sharedMats.steelDark);
-      stand.position.set(mx, deskH + 0.14, -0.22);
-      grp.add(stand);
+      fittings.push([mx, deskH + 0.14, -0.22, 0.14, 0.24, 0.14]);
 
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.04), this.sharedMats.steelDark);
       frame.position.set(mx, deskH + 0.38, -0.22);
@@ -1511,9 +1520,8 @@ export class Warehouse {
       frame.add(screen);
     }
 
-    const kb = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.025, 0.16), this.sharedMats.steelDark);
-    kb.position.set(-0.08, deskH + 0.045, 0.14);
-    grp.add(kb);
+    fittings.push([-0.08, deskH + 0.045, 0.14, 0.46, 0.025, 0.16]);
+    addBoxes(grp, this.sharedMats.steelDark, fittings);
 
     const papers = new THREE.Mesh(
       new THREE.BoxGeometry(0.26, 0.10, 0.34),
@@ -1599,44 +1607,27 @@ export class Warehouse {
     grp.rotation.y = rotY;
     addContactShadow(grp, 2.5, 3.55, true);
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.78, 1.85), this.sharedMats.yellow);
-    body.position.set(0, 0.62, 0);
-    grp.add(body);
-    for (const px of [-0.48, 0.48]) {
-      for (const pz of [-0.65, 0.35]) {
-        const p = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.25, 0.08), this.sharedMats.steelDark);
-        p.position.set(px, 1.58, pz);
-        grp.add(p);
-      }
-    }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.08, 1.12), this.sharedMats.steelDark);
-    roof.position.set(0, 2.2, -0.15);
-    grp.add(roof);
-    for (const mx of [-0.34, 0.34]) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(0.11, 3.1, 0.14), this.sharedMats.yellow);
-      m.position.set(mx, 1.55, 1.02);
-      grp.add(m);
-    }
-    for (const fx of [-0.26, 0.26]) {
-      const f = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 1.15), this.sharedMats.steelDark);
-      f.position.set(fx, 0.18, 1.55);
-      grp.add(f);
-    }
+    addBoxes(grp, this.sharedMats.yellow, [
+      [0, 0.62, 0, 1.15, 0.78, 1.85],
+      [-0.34, 1.55, 1.02, 0.11, 3.1, 0.14], [0.34, 1.55, 1.02, 0.11, 3.1, 0.14],
+    ]);
     const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1a1d20, roughness: 0.9 });
     const hubGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.22, 12);
     hubGeo.rotateZ(Math.PI * 0.5);
     const wGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.2, 16);
     wGeo.rotateZ(Math.PI * 0.5);
+    const wheels = new THREE.InstancedMesh(wGeo, wheelMat, 4);
+    const hubs = new THREE.InstancedMesh(hubGeo, this.sharedMats.steel, 4);
+    const pose = new THREE.Matrix4();
+    let i = 0;
     for (const wx of [-0.6, 0.6]) {
       for (const wz of [-0.62, 0.65]) {
-        const w = new THREE.Mesh(wGeo, wheelMat);
-        w.position.set(wx, 0.28, wz);
-        grp.add(w);
-        const hub = new THREE.Mesh(hubGeo, this.sharedMats.steel);
-        hub.position.copy(w.position);
-        grp.add(hub);
+        pose.makeTranslation(wx, 0.28, wz);
+        wheels.setMatrixAt(i, pose);
+        hubs.setMatrixAt(i++, pose);
       }
     }
+    grp.add(wheels, hubs);
     // Seat, controls, hydraulic mast and fork carriage.
     addBoxes(grp, wheelMat, [
       [0, 1.06, -0.25, 0.58, 0.12, 0.54],
@@ -1645,6 +1636,10 @@ export class Warehouse {
       [0, 0.3, -0.91, 1.2, 0.18, 0.17],
     ]);
     addBoxes(grp, this.sharedMats.steelDark, [
+      [-0.48, 1.58, -0.65, 0.08, 1.25, 0.08], [0.48, 1.58, -0.65, 0.08, 1.25, 0.08],
+      [-0.48, 1.58, 0.35, 0.08, 1.25, 0.08], [0.48, 1.58, 0.35, 0.08, 1.25, 0.08],
+      [0, 2.2, -0.15, 1.06, 0.08, 1.12],
+      [-0.26, 0.18, 1.55, 0.12, 0.05, 1.15], [0.26, 0.18, 1.55, 0.12, 0.05, 1.15],
       [0, 3.04, 1.02, 0.79, 0.12, 0.16],
       [0, 0.89, 1.11, 0.88, 0.2, 0.13],
       [0, 0.32, 1.11, 0.88, 0.18, 0.13],
