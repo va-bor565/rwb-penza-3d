@@ -57,8 +57,12 @@ function makeHead(mood, skin, hairColor, style = "short") {
   const grp = new THREE.Group();
   const faceMat = new THREE.MeshStandardMaterial({ map: createFaceTexture(mood, skin), roughness: 0.6 });
   const skinMat = new THREE.MeshStandardMaterial({ color: skin, roughness: 0.65 });
-  const headMats = [skinMat, skinMat, skinMat, skinMat, skinMat, faceMat]; // -Z is front (facing atrium!)
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.30, 0.28), headMats);
+  // The face (-Z) can change independently. Render the other five sides together.
+  const headGeo = new THREE.BoxGeometry(0.28, 0.30, 0.28);
+  headGeo.clearGroups();
+  headGeo.addGroup(0, 30, 0);
+  headGeo.addGroup(30, 6, 1);
+  const head = new THREE.Mesh(headGeo, [skinMat, faceMat]);
   head.userData = { liveFaceMat: faceMat, deadFaceMat: new THREE.MeshStandardMaterial({ map: createDeadFaceTexture(skin), roughness: 0.7 }) };
   grp.add(head);
   grp.userData.headMesh = head;
@@ -417,14 +421,14 @@ export class WarehouseNPCs {
     this.shootableMeshes = [];
     this.supervisors.forEach((sup) => {
       sup.group.traverse((obj) => {
-        if (obj.isMesh) {
+        if (obj.isMesh && obj !== sup.shadow) {
           obj.userData.npcTarget = { type: "supervisor", obj: sup };
           this.shootableMeshes.push(obj);
         }
       });
     });
     this.gbrGroup.traverse((obj) => {
-      if (obj.isMesh) {
+      if (obj.isMesh && obj !== this.gbrShadow) {
         obj.userData.npcTarget = { type: "gbr" };
         this.shootableMeshes.push(obj);
       }
@@ -441,7 +445,7 @@ export class WarehouseNPCs {
     sup.group.rotation.y = 0;
     sup.group.position.set(sup.basePos.x, 0.22, sup.basePos.z + 0.65);
     const hm = sup.head.userData.headMesh;
-    if (hm) hm.material[5] = hm.userData.deadFaceMat;
+    if (hm) hm.material[1] = hm.userData.deadFaceMat;
     // Blood pool centered dead-on underneath torso & head!
     sup.blood.position.set(sup.basePos.x, 0.025, sup.basePos.z + 1.82);
     sup.blood.material.opacity = 0.88;
@@ -474,7 +478,7 @@ export class WarehouseNPCs {
     const gy = this.gbrGroup.position.y;
     this.gbrGroup.position.y = gy + 0.22;
     const hm = this.gbrHead.userData.headMesh;
-    if (hm) hm.material[5] = hm.userData.deadFaceMat;
+    if (hm) hm.material[1] = hm.userData.deadFaceMat;
     // Align blood directly beneath torso along rotated forward vector
     const fwdZ = Math.cos(this.gbrGroup.rotation.y) * 1.1;
     const fwdX = Math.sin(this.gbrGroup.rotation.y) * 1.1;
@@ -661,7 +665,7 @@ export class WarehouseNPCs {
           sup.shadow.visible = true;
           sup.group.position.set(-15.2, 0, 17.6);
           const hm = sup.head.userData.headMesh;
-          if (hm) hm.material[5] = hm.userData.liveFaceMat;
+          if (hm) hm.material[1] = hm.userData.liveFaceMat;
         }
         continue;
       }
@@ -724,7 +728,7 @@ export class WarehouseNPCs {
         this.gbrShadow.visible = true;
         this.gbrGroup.position.set(-15.2, 0, 17.6);
         const hm = this.gbrHead.userData.headMesh;
-        if (hm) hm.material[5] = hm.userData.liveFaceMat;
+        if (hm) hm.material[1] = hm.userData.liveFaceMat;
       }
       return;
     }
