@@ -184,8 +184,10 @@ export class TSDDevice {
     this.laserDot.visible = false;
     this.scene.add(this.laserDot);
 
-    this.laserLight = new THREE.PointLight(0xff2222, 1.4, 2.2);
-    this.laserLight.visible = false;
+    // Keep the number of point lights fixed. Changing it recompiles all
+    // lit materials the first time a player presses the scan key.
+    this.laserLight = new THREE.PointLight(0xff2222, 0, 2.2);
+    this.laserLight.position.set(0, -100, 0);
     this.scene.add(this.laserLight);
   }
 
@@ -200,7 +202,8 @@ export class TSDDevice {
     if (!active || !hitPointWorld) {
       this.laserBeam.visible = false;
       this.laserDot.visible = false;
-      this.laserLight.visible = false;
+      this.laserLight.intensity = 0;
+      this.laserLight.position.set(0, -100, 0);
       return;
     }
     const origin = this.getEmitterWorldPos();
@@ -212,7 +215,7 @@ export class TSDDevice {
 
     this.laserDot.visible = true;
     this.laserDot.position.copy(hitPointWorld);
-    this.laserLight.visible = true;
+    this.laserLight.intensity = 1.4;
     this.laserLight.position.copy(hitPointWorld);
   }
 
