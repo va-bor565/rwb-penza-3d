@@ -3198,6 +3198,47 @@ let clockAccum = 0;
 let camCheckAccum = 0;
 let gbrNetAccum = 0;
 
+// The scanner is equipped in the lobby and then carried through the checkpoint.
+// Compile for both light counts at startup, using the same output colour space
+// as renderFrame. This submits shader work without waiting for a second draw.
+function prepareWarehouse() {
+  const previous = renderer.getRenderTarget();
+  let materials;
+  try {
+    if (contactAO) renderer.setRenderTarget(contactAO.sceneTarget);
+    warehouseLayer.visible = false;
+    lobbyLayer.visible = true;
+    renderer.compile(tsd.rig, camera, scene);
+    warehouseLayer.visible = true;
+    lobbyLayer.visible = false;
+    materials = renderer.compile(scene, camera);
+  } finally {
+    renderer.setRenderTarget(previous);
+    warehouseLayer.visible = false;
+    lobbyLayer.visible = true;
+  }
+
+  // Upload procedural maps in small batches. Browsers without idle callbacks
+  // can still upload each texture on first use as usual.
+  if (!window.requestIdleCallback) return;
+  const textures = new Set();
+  for (const mat of materials) {
+    for (const map of [mat.map, mat.bumpMap, mat.lightMap]) {
+      if (map?.isCanvasTexture) textures.add(map);
+    }
+  }
+  const queue = [...textures];
+  function upload(deadline) {
+    if (state.location !== "lobby" || renderer.getContext().isContextLost()) return;
+    for (let i = 0; i < 3 && queue.length; i++) {
+      renderer.initTexture(queue.pop());
+      if (deadline.timeRemaining() < 1) break;
+    }
+    if (queue.length) window.requestIdleCallback(upload);
+  }
+  window.requestIdleCallback(upload);
+}
+
 function renderFrame() {
   // The checkpoint teleports between two closed buildings. Use the actual
   // camera so cutscenes and respawns also select the correct interior.
@@ -3591,4 +3632,5 @@ function animate(now) {
 refreshTSDScreen();
 updateHotbarUI();
 updateHUD();
+prepareWarehouse();
 requestAnimationFrame(animate);
