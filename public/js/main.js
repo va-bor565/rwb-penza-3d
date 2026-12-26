@@ -17,6 +17,8 @@ import {
 } from "./config.js";
 import { SoundEngine } from "./audio.js";
 import { Warehouse } from "./warehouse.js";
+import { createContactAO } from "./contactAO.js";
+import { prepareInterior } from "./interior.js";
 import { WarehouseNPCs } from "./npcs.js";
 import { SecurityCameras } from "./cameras.js";
 import { LobbyWing, LOBBY_COORDS } from "./lobby.js";
@@ -121,30 +123,37 @@ const TIER_LABELS = {
 
 // ==================== RENDERER & SCENE ====================
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = 1;
 
 const scene = new THREE.Scene();
+scene.matrixAutoUpdate = false;
 scene.background = new THREE.Color(0x282b30);
-scene.fog = new THREE.FogExp2(0x2e3136, 0.015);
+scene.environmentIntensity = 0.52;
+const warehouseLayer = new THREE.Group();
+const lobbyLayer = new THREE.Group();
+scene.add(warehouseLayer, lobbyLayer);
 
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 95);
 scene.add(camera);
 
-// Procedural PMREM warehouse reflection map (toggled off on Low graphics for Xiaomi Mi 9!)
+// Only High needs the reflection probe. Cache it across quality changes.
 let envMapTex = null;
-{
+let contactAO = null;
+function createReflectionProbe() {
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x3a3d42);
+  envScene.background = new THREE.Color(0x4a5362);
   const topLight = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 24),
-    new THREE.MeshBasicMaterial({ color: 0xfff0d4, side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(2.4, 22),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 3.5, 4), side: THREE.DoubleSide })
   );
   topLight.position.y = 8;
   topLight.rotation.x = Math.PI * 0.5;
-  envScene.add(topLight);
+  for (const x of [-7, 0, 7]) {
+    const strip = topLight.clone();
+    strip.position.x = x;
+    envScene.add(strip);
+  }
   const sidePink = new THREE.Mesh(
     new THREE.PlaneGeometry(16, 8),
     new THREE.MeshBasicMaterial({ color: 0x8b267d, side: THREE.DoubleSide })
@@ -160,9 +169,13 @@ let envMapTex = null;
   sideCool.rotation.y = -Math.PI * 0.5;
   envScene.add(sideCool);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  envMapTex = pmrem.fromScene(envScene, 0.04).texture;
-  scene.environment = envMapTex;
+  const map = pmrem.fromScene(envScene, 0.04).texture;
   pmrem.dispose();
+  for (const source of [topLight, sidePink, sideCool]) {
+    source.geometry.dispose();
+    source.material.dispose();
+  }
+  return map;
 }
 
 // ==================== PHYSICS WORLD ====================
@@ -191,10 +204,13 @@ world.addContactMaterial(new CANNON.ContactMaterial(physMats.player, physMats.me
 
 // ==================== GAME STATE ====================
 const sound = new SoundEngine();
-const warehouse = new Warehouse(scene, world, physMats);
-const lobby = new LobbyWing(scene, world, physMats);
-const npcs = new WarehouseNPCs(scene);
-const cameras = new SecurityCameras(scene);
+const warehouse = new Warehouse(warehouseLayer, world, physMats, scene);
+const lobby = new LobbyWing(lobbyLayer, world, physMats);
+lobby.buildWarehouseReturnDoor(warehouseLayer);
+prepareInterior(warehouseLayer, [warehouse.liftGroup, warehouse.cellBeacon, warehouse.startQRBeacon, warehouse.supervisorBeacon]);
+prepareInterior(lobbyLayer, [lobby.coatFlapL, lobby.coatFlapR]);
+const npcs = new WarehouseNPCs(warehouseLayer);
+const cameras = new SecurityCameras(warehouseLayer);
 const policeCutscene = new PoliceCutscene(scene, camera);
 const medicCutscene = new MedicCutscene(scene, camera);
 
@@ -314,7 +330,7 @@ playerBody.addShape(new CANNON.Sphere(0.30), new CANNON.Vec3(0, 1.15, 0));
 playerBody.position.set(LOBBY_COORDS.spawn.x, LOBBY_COORDS.spawn.y, LOBBY_COORDS.spawn.z);
 world.addBody(playerBody);
 
-const cart = new Cart(scene, world, physMats, 1.55, 0, 13.6);
+const cart = new Cart(warehouseLayer, world, physMats, 1.55, 0, 13.6);
 const tsd = new TSDDevice(camera, scene);
 const heldBoost = new HeldBoostRig(camera);
 const raycaster = new THREE.Raycaster();
@@ -512,21 +528,24 @@ function safeRequestPointerLock() {
 function applyGraphicsQuality(q) {
   state.graphicsQuality = q;
   localStorage.setItem("wb_graphics_quality", q);
-  if (q === "low") {
-    renderer.setPixelRatio(1.0);
-    scene.environment = null;
-    scene.fog = null;
-  } else if (q === "medium") {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.4));
-    scene.environment = null;
-    scene.fog = new THREE.FogExp2(0x2e3136, 0.015);
-  } else {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
-    scene.environment = envMapTex;
-    scene.fog = new THREE.FogExp2(0x2e3136, 0.015);
-  }
+  const cap = q === "high" ? 2 : q === "medium" ? 1.4 : 1;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+  if (q === "high" && !envMapTex) envMapTex = createReflectionProbe();
+  scene.environment = q === "high" ? envMapTex : null;
+  scene.fog = q === "low" ? null : new THREE.FogExp2(0x526581, 0.019);
   renderer.setSize(window.innerWidth, window.innerHeight);
+  updateContactAO();
   warehouse.applyGraphicsQuality(q);
+  lobby.applyGraphicsQuality(q);
+}
+function updateContactAO() {
+  // Keep the multisampled scene buffer bounded on very large displays.
+  if (state.graphicsQuality === "high" && canvas.width * canvas.height <= 3840000) {
+    contactAO ??= createContactAO(renderer);
+  } else {
+    contactAO?.dispose();
+    contactAO = null;
+  }
 }
 if (!savedQuality && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || "")) {
   state.graphicsQuality = "medium";
@@ -2257,6 +2276,7 @@ window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  updateContactAO();
 });
 
 window.addEventListener("keydown", (e) => {
@@ -2827,12 +2847,13 @@ function releaseHeldItem(charge = 0, isThrow = false) {
 // ==================== LASER SCANNER ====================
 function updateLaserScanner() {
   if (!state.scanningInput || tsd.zoomed || state.supModalOpen) {
-    tsd.setLaserTarget(false);
-    crosshair.classList.remove("scanning", "hit-ok");
+    if (tsd.scanning) tsd.setLaserTarget(false);
+    if (crosshair.classList.contains("scanning")) crosshair.classList.remove("scanning", "hit-ok");
     return;
   }
 
   crosshair.classList.add("scanning");
+  camera.updateWorldMatrix(true, false);
   raycaster.setFromCamera(centerNDC, camera);
 
   const hitsStartQR = raycaster.intersectObjects(warehouse.startQRMeshes, false);
@@ -2962,6 +2983,7 @@ function updatePrompt() {
     return;
   }
 
+  camera.updateWorldMatrix(true, false);
   raycaster.setFromCamera(centerNDC, camera);
   let msg = "";
 
@@ -3098,58 +3120,63 @@ function checkDefectItemInGofra() {
 }
 
 // ==================== COMPASS ====================
+function setLabel(element, value) {
+  if (element.textContent !== value) element.textContent = value;
+}
+
+const compassTarget = new THREE.Vector3();
 function updateCompass() {
   if (!state.showCompass) return;
-  let targetPos = null;
+  const targetPos = compassTarget;
   let floorHint = "";
   const pFloor = yToFloor(playerBody.position.y);
 
   if (state.location === "lobby") {
     if (!state.inUniform && playerBody.position.x < -34.2) {
-      targetPos = new THREE.Vector3(-34.0, 1.0, 15.3);
+      targetPos.set(-34.0, 1.0, 15.3);
       floorHint = "→ М ";
     } else if (!state.inUniform) {
-      targetPos = new THREE.Vector3(LOBBY_COORDS.personalLocker.x, 1.0, LOBBY_COORDS.personalLocker.z);
+      targetPos.set(LOBBY_COORDS.personalLocker.x, 1.0, LOBBY_COORDS.personalLocker.z);
       floorHint = "ФОРМА ";
     } else {
-      targetPos = new THREE.Vector3(LOBBY_COORDS.kppDoor.x, 1.0, LOBBY_COORDS.kppDoor.z);
+      targetPos.set(LOBBY_COORDS.kppDoor.x, 1.0, LOBBY_COORDS.kppDoor.z);
       floorHint = "КПП ";
     }
   } else if (state.defectCase) {
     if (pFloor !== 1) {
-      targetPos = new THREE.Vector3(0, floorToY(pFloor), 8.4);
+      targetPos.set(0, floorToY(pFloor), 8.4);
       floorHint = "→ 01 ";
     } else if (!state.defectCase.spokeToSupervisor) {
-      targetPos = new THREE.Vector3(WAREHOUSE.supervisorDesk.x, 1.0, WAREHOUSE.supervisorDesk.z);
+      targetPos.set(WAREHOUSE.supervisorDesk.x, 1.0, WAREHOUSE.supervisorDesk.z);
     } else {
       const dg = warehouse.defectGofras[state.defectCase.assignedIndex];
-      targetPos = new THREE.Vector3(dg.x, 1.0, dg.z);
+      targetPos.set(dg.x, 1.0, dg.z);
     }
   } else if (state.task) {
     const tFloor = state.task.addr.floor;
     if (tFloor !== pFloor) {
-      targetPos = new THREE.Vector3(0, floorToY(pFloor), 8.4);
+      targetPos.set(0, floorToY(pFloor), 8.4);
       floorHint = `→ 0${tFloor} `;
     } else {
-      targetPos = new THREE.Vector3(state.task.worldPos.x, state.task.worldPos.y, state.task.worldPos.z);
+      targetPos.copy(state.task.worldPos);
     }
   } else if (state.needGofra) {
     if (pFloor !== 1) {
-      targetPos = new THREE.Vector3(0, floorToY(pFloor), 8.4);
+      targetPos.set(0, floorToY(pFloor), 8.4);
       floorHint = "→ 01 ";
     } else {
-      targetPos = new THREE.Vector3(WAREHOUSE.gofras[0].x, 1.0, WAREHOUSE.gofras[0].z);
+      targetPos.set(WAREHOUSE.gofras[0].x, 1.0, WAREHOUSE.gofras[0].z);
     }
   } else if (state.needStartQR) {
     if (pFloor !== 1) {
-      targetPos = new THREE.Vector3(0, floorToY(pFloor), 8.4);
+      targetPos.set(0, floorToY(pFloor), 8.4);
       floorHint = "→ 01 ";
     } else {
-      targetPos = new THREE.Vector3(WAREHOUSE.startQR.x, 1.5, WAREHOUSE.startQR.z);
+      targetPos.set(WAREHOUSE.startQR.x, 1.5, WAREHOUSE.startQR.z);
     }
   } else {
     compassArrow.style.transform = "rotate(0deg)";
-    compassDist.textContent = "TAB";
+    setLabel(compassDist, "TAB");
     return;
   }
 
@@ -3159,7 +3186,7 @@ function updateCompass() {
   const worldAngle = Math.atan2(-dx, -dz);
   const relDeg = ((worldAngle - state.yaw) * 180) / Math.PI;
   compassArrow.style.transform = `rotate(${-relDeg}deg)`;
-  compassDist.textContent = `${floorHint}${Math.round(dist)} м`;
+  setLabel(compassDist, `${floorHint}${Math.round(dist)} м`);
 }
 
 // ==================== MAIN LOOP ====================
@@ -3170,6 +3197,58 @@ let promptAccum = 0;
 let clockAccum = 0;
 let camCheckAccum = 0;
 let gbrNetAccum = 0;
+
+// The scanner is equipped in the lobby and then carried through the checkpoint.
+// Compile for both light counts at startup, using the same output colour space
+// as renderFrame. This submits shader work without waiting for a second draw.
+function prepareWarehouse() {
+  const previous = renderer.getRenderTarget();
+  let materials;
+  try {
+    if (contactAO) renderer.setRenderTarget(contactAO.sceneTarget);
+    warehouseLayer.visible = false;
+    lobbyLayer.visible = true;
+    renderer.compile(tsd.rig, camera, scene);
+    warehouseLayer.visible = true;
+    lobbyLayer.visible = false;
+    materials = renderer.compile(scene, camera);
+  } finally {
+    renderer.setRenderTarget(previous);
+    warehouseLayer.visible = false;
+    lobbyLayer.visible = true;
+  }
+
+  // Upload procedural maps in small batches. Browsers without idle callbacks
+  // can still upload each texture on first use as usual.
+  if (!window.requestIdleCallback) return;
+  const textures = new Set();
+  for (const mat of materials) {
+    for (const map of [mat.map, mat.bumpMap, mat.lightMap]) {
+      if (map?.isCanvasTexture) textures.add(map);
+    }
+  }
+  const queue = [...textures];
+  function upload(deadline) {
+    if (state.location !== "lobby" || renderer.getContext().isContextLost()) return;
+    for (let i = 0; i < 3 && queue.length; i++) {
+      renderer.initTexture(queue.pop());
+      if (deadline.timeRemaining() < 1) break;
+    }
+    if (queue.length) window.requestIdleCallback(upload);
+  }
+  window.requestIdleCallback(upload);
+}
+
+function renderFrame() {
+  // The checkpoint teleports between two closed buildings. Use the actual
+  // camera so cutscenes and respawns also select the correct interior.
+  const inLobby = camera.position.x < (LOBBY_COORDS.kppDoor.x + WAREHOUSE.minX) / 2;
+  warehouseLayer.visible = !inLobby;
+  lobbyLayer.visible = inLobby;
+  if (!inLobby) warehouse.updateRackVisibility(camera);
+  if (contactAO) contactAO.render(scene, camera);
+  else renderer.render(scene, camera);
+}
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -3215,7 +3294,7 @@ function animate(now) {
     heldBoost.setActive(null);
     if (policeCutscene.active) policeCutscene.update(dt, t);
     else medicCutscene.update(dt, t);
-    renderer.render(scene, camera);
+    renderFrame();
     return;
   }
 
@@ -3225,9 +3304,9 @@ function animate(now) {
   if (showMob) {
     if (state.activeSlot > 0 && state.hotbar[state.activeSlot - 1]) {
       const id = state.hotbar[state.activeSlot - 1].id;
-      mobBtnAct.textContent = id === "invis" ? "ПИТЬ" : id === "snus" ? "ВКИД" : id === "tape" ? "КЛЕЙ" : "ОГОНЬ";
+      setLabel(mobBtnAct, id === "invis" ? "ПИТЬ" : id === "snus" ? "ВКИД" : id === "tape" ? "КЛЕЙ" : "ОГОНЬ");
     } else {
-      mobBtnAct.textContent = state.heldItem ? (state.throwHoldTime >= 0.35 ? "БРОС!" : "ПОЛОЖ.") : "ВЗЯТЬ";
+      setLabel(mobBtnAct, state.heldItem ? (state.throwHoldTime >= 0.35 ? "БРОС!" : "ПОЛОЖ.") : "ВЗЯТЬ");
     }
   }
 
@@ -3405,9 +3484,13 @@ function animate(now) {
     }
   }
 
-  camera.position.set(playerBody.position.x, playerBody.position.y + 1.56, playerBody.position.z);
-  const euler = new THREE.Euler(state.pitch, state.yaw, 0, "YXZ");
-  camera.quaternion.setFromEuler(euler);
+  // Cannon steps at 60 Hz. Follow its interpolated pose between steps, but
+  // never blend a teleport, a scripted drag or the lift's per-frame height.
+  const pos = playerBody.position;
+  const snap = state.draggedByGBR || playerBody.previousPosition.distanceSquared(pos) > 0.25;
+  const eye = snap ? pos : playerBody.interpolatedPosition;
+  camera.position.set(eye.x, (onLiftBefore ? pos.y : eye.y) + 1.56, eye.z);
+  camera.rotation.set(state.pitch, state.yaw, 0, "YXZ");
 
   const movedStep = Math.hypot(playerBody.position.x - state.lastPosX, playerBody.position.z - state.lastPosZ);
   state.distanceWalked += movedStep;
@@ -3489,24 +3572,7 @@ function animate(now) {
     mp.send({ type: "gbr_state", ...npcs.getGBRState() });
   }
 
-  tsd.update(dt, walkSpeed, Boolean(state.heldItem), {
-    task: state.task,
-    role: state.role,
-    needStartQR: state.needStartQR,
-    defectCase: state.defectCase,
-    balance: state.balance,
-    fines: state.finesTotal,
-    cartCount: getValidCartItems().length,
-    waveDone: state.tasksCompletedInWave,
-    waveTotal: state.waveSize,
-    stepLabel: state.defectCase
-      ? (state.defectCase.spokeToSupervisor ? state.defectCase.assignedLabel : "К старшим!")
-      : state.task
-        ? (!state.task.cellScanned ? "Скан QR" : (!state.task.itemScanned ? "Скан ШК" : "В ящик!"))
-        : (state.needGofra ? "В гофру!" : (state.needStartQR ? "Спец-QR" : "Роли")),
-    name: mp.name,
-    onlineCount: mp.remotes.size + 1,
-  }, !state.inUniform || state.activeSlot !== 0);
+  tsd.update(dt, walkSpeed, Boolean(state.heldItem), refreshTSDScreen, !state.inUniform || state.activeSlot !== 0);
 
   warehouse.update(
     dt,
@@ -3560,10 +3626,11 @@ function animate(now) {
     });
   }
 
-  renderer.render(scene, camera);
+  renderFrame();
 }
 
 refreshTSDScreen();
 updateHotbarUI();
 updateHUD();
+prepareWarehouse();
 requestAnimationFrame(animate);

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { addBoxes } from "./interior.js";
 import { BLOCK_ROWS, FLOORS, floorToY, WAREHOUSE } from "./config.js";
 
 // Solid shelf rack X-intervals used for strict line-of-sight (LOS) blocking for BOTH cameras and ГБР!
@@ -137,36 +138,30 @@ export class SecurityCameras {
     const wedgeGeo = new THREE.ShapeGeometry(wedgeShape);
     wedgeGeo.rotateX(-Math.PI * 0.5); // maps +Y to -Z (forward!)
 
-    for (const s of spots) {
-      const grp = new THREE.Group();
-      grp.position.set(s.x, s.y, s.z);
-
+    // Every head has the same local geometry. Share its transform buffer
+    // between the housing, lens and LED, keeping the per-camera alarm colour.
+    const shells = new THREE.InstancedMesh(new THREE.BoxGeometry(0.20, 0.12, 0.32), housingMat, spots.length);
+    const glass = new THREE.CylinderGeometry(0.05, 0.05, 0.07, 10);
+    glass.rotateX(Math.PI * 0.5).translate(0, 0, -0.18);
+    const lenses = new THREE.InstancedMesh(glass, bodyMat, spots.length);
+    const bulb = new THREE.SphereGeometry(0.032, 8, 8).translate(0.07, 0.04, -0.16);
+    const leds = new THREE.InstancedMesh(bulb, new THREE.MeshBasicMaterial(), spots.length);
+    shells.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    lenses.instanceMatrix = leds.instanceMatrix = shells.instanceMatrix;
+    this.shells = shells;
+    this.leds = leds;
+    this.headMatrix = new THREE.Matrix4();
+    this.ledColor = new THREE.Color(0xff1f1f);
+    const mounts = [];
+    for (const [index, s] of spots.entries()) {
       if (s.mountWall) {
-        // Horizontal wall bracket bolted straight onto the mezzanine fascia beam!
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, 0.38), bodyMat);
-        arm.position.set(0, 0.08, -0.18);
-        grp.add(arm);
-        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.06), bodyMat);
-        plate.position.set(0, 0.08, -0.34);
-        grp.add(plate);
+        mounts.push([s.x, s.y + 0.08, s.z - 0.18, 0.10, 0.10, 0.38],
+          [s.x, s.y + 0.08, s.z - 0.34, 0.24, 0.24, 0.06]);
       } else {
-        const mount = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.24, 0.10), bodyMat);
-        mount.position.y = 0.12;
-        grp.add(mount);
+        mounts.push([s.x, s.y + 0.12, s.z, 0.10, 0.24, 0.10]);
       }
-
-      const head = new THREE.Group();
-      const shell = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.12, 0.32), housingMat);
-      head.add(shell);
-      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.07, 10), bodyMat);
-      lens.rotation.x = Math.PI * 0.5;
-      lens.position.z = -0.18;
-      head.add(lens);
-
-      const ledMat = new THREE.MeshBasicMaterial({ color: 0xff1f1f });
-      const led = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), ledMat);
-      led.position.set(0.07, 0.04, -0.16);
-      head.add(led);
+      shells.setMatrixAt(index, this.headMatrix.makeRotationY(s.phase).setPosition(s.x, s.y, s.z));
+      leds.setColorAt(index, this.ledColor);
 
       // Tiny clipped optical pointer beam just under lens (short, never passes racks)
       const shortConeMat = new THREE.MeshBasicMaterial({
@@ -179,15 +174,11 @@ export class SecurityCameras {
       floorZone.position.set(s.x, s.floorY + 0.045, s.z);
       this.scene.add(floorZone);
 
-      grp.add(head);
-      this.scene.add(grp);
-
       this.cameras.push({
-        group: grp,
-        head,
+        index,
         floorZone,
         floorZoneMat: shortConeMat,
-        ledMat,
+        ledColor: 0xff1f1f,
         floor: s.floor,
         floorY: s.floorY,
         x: s.x,
@@ -203,14 +194,23 @@ export class SecurityCameras {
         isAisle: s.isAisle,
       });
     }
+    // Rotation doesn't change the housing's centre. Pad for the lens and LED.
+    shells.computeBoundingSphere();
+    shells.boundingSphere.radius += 0.25;
+    lenses.boundingSphere = leds.boundingSphere = shells.boundingSphere;
+    addBoxes(this.scene, bodyMat, mounts);
+    this.scene.add(shells, lenses, leds);
   }
 
   update(dt, t, playerFloor = 1, quality = "high") {
+    let moved = false;
+    let changed = false;
     for (const cam of this.cameras) {
+      let color = 0xff1f1f;
       if (cam.alarmTimer > 0) {
         cam.alarmTimer -= dt;
         cam.floorZoneMat.opacity = 0.34 + Math.sin(t * 24) * 0.14;
-        cam.ledMat.color.setHex(Math.sin(t * 24) > 0 ? 0xffffff : 0xff0000);
+        color = Math.sin(t * 24) > 0 ? 0xffffff : 0xff0000;
       } else {
         // 360° step-and-pause rotation (spins smoothly, pauses 1.4s every 90°!)
         if (cam.pauseTimer > 0) {
@@ -222,16 +222,22 @@ export class SecurityCameras {
             cam.nextStopYaw += Math.PI * 0.5;
             cam.pauseTimer = 1.45;
           }
+          this.shells.setMatrixAt(cam.index, this.headMatrix.makeRotationY(cam.yaw).setPosition(cam.x, cam.y, cam.z));
+          moved = true;
         }
-        cam.head.rotation.y = cam.yaw;
         cam.floorZoneMat.opacity = quality === "low" ? 0.11 : 0.17;
-        cam.ledMat.color.setHex(0xff1f1f);
+      }
+      if (color !== cam.ledColor) {
+        cam.ledColor = color;
+        this.leds.setColorAt(cam.index, this.ledColor.setHex(color));
+        changed = true;
       }
 
       // Dynamically clamp floor zone length so crimson wedge NEVER clips through racks/walls/ceilings!
       const showZone = quality !== "low" || cam.floor === playerFloor;
       cam.floorZone.visible = showZone;
-      if (showZone) {
+      if (showZone && cam.drawnYaw !== cam.yaw) {
+        cam.drawnYaw = cam.yaw;
         const fx = -Math.sin(cam.yaw);
         const fz = -Math.cos(cam.yaw);
         const wallDist = rayDistanceToWall(cam.x, cam.z, fx, fz, cam.range);
@@ -244,6 +250,8 @@ export class SecurityCameras {
         );
       }
     }
+    if (moved) this.shells.instanceMatrix.needsUpdate = true;
+    if (changed) this.leds.instanceColor.needsUpdate = true;
   }
 
   // Checks if worldPos (broken item or player break moment) is in a camera's cone WITH strict LOS!

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { addContactShadow } from "./interior.js";
 import * as CANNON from "cannon-es";
 import { createCrateTexture, createSignTexture } from "./textures.js";
 
@@ -35,6 +36,7 @@ export class Cart {
   buildMesh() {
     this.group = new THREE.Group();
     this.group.position.set(this.x, this.y, this.z);
+    addContactShadow(this.group, 1.58, 1.9, true);
 
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x8e969e, metalness: 0.72, roughness: 0.35 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x2c3035, roughness: 0.75 });

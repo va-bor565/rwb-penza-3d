@@ -176,6 +176,11 @@ export class HeldBoostRig {
   }
 
   renderPhoneBalance(balance) {
+    // The home screen only changes when the clock ticks over to a new minute.
+    const now = new Date();
+    const minute = Math.floor(now.getTime() / 60000);
+    if (this.phoneMinute === minute) return;
+    this.phoneMinute = minute;
     const ctx = this.phoneCanvas.getContext("2d");
     // Modern smartphone HOME DESKTOP wallpaper (NOT open Sber app!)
     const grad = ctx.createLinearGradient(0, 0, 256, 480);
@@ -191,7 +196,6 @@ export class HeldBoostRig {
     ctx.fillStyle = "#f8fafc";
     ctx.font = "bold 16px monospace";
     ctx.textAlign = "left";
-    const now = new Date();
     ctx.fillText(`${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`, 12, 21);
     ctx.textAlign = "right";
     ctx.fillText("5G  96%", 244, 21);

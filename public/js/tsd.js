@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { addBoxes } from "./interior.js";
 
 export class TSDDevice {
   constructor(camera, scene) {
@@ -40,6 +41,8 @@ export class TSDDevice {
     this.camera.add(this.rig);
 
     this.device = new THREE.Group();
+    // Opaque foreground first so the covered warehouse pixels fail depth early.
+    this.device.renderOrder = -10;
     this.rig.add(this.device);
 
     const rubberMat = new THREE.MeshStandardMaterial({ color: 0x1e2124, roughness: 0.78, metalness: 0.12 });
@@ -102,28 +105,20 @@ export class TSDDevice {
     scanInner.position.set(0, -0.014, 0.017);
     this.device.add(scanInner);
 
-    // P1 / P2 keys flanking scan button
-    for (const sx of [-0.031, 0.031]) {
-      const pk = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.011, 0.006), darkKeyMat);
-      pk.position.set(sx, -0.014, 0.015);
-      this.device.add(pk);
-    }
-
-    // ESC/TAB/ALT/CTRL row
+    // The keypad moves as one part, with a single draw for each key colour.
+    const darkKeys = [-0.031, 0.031].map(x => [x, -0.014, 0.015, 0.018, 0.011, 0.006]);
     for (let c = 0; c < 4; c++) {
-      const k = new THREE.Mesh(new THREE.BoxGeometry(0.017, 0.010, 0.005), darkKeyMat);
-      k.position.set(-0.03 + c * 0.02, -0.032, 0.015);
-      this.device.add(k);
+      darkKeys.push([-0.03 + c * 0.02, -0.032, 0.015, 0.017, 0.010, 0.005]);
     }
 
-    // White numeric keypad (4 rows x 3 cols: 1-9, ., 0, ENT)
+    const whiteKeys = [];
     for (let r = 0; r < 4; r++) {
       for (let c = 0; c < 3; c++) {
-        const k = new THREE.Mesh(new THREE.BoxGeometry(0.023, 0.013, 0.007), whiteKeyMat);
-        k.position.set(-0.028 + c * 0.028, -0.052 - r * 0.019, 0.016);
-        this.device.add(k);
+        whiteKeys.push([-0.028 + c * 0.028, -0.052 - r * 0.019, 0.016, 0.023, 0.013, 0.007]);
       }
     }
+    addBoxes(this.device, whiteKeyMat, whiteKeys);
+    addBoxes(this.device, darkKeyMat, darkKeys);
 
     // Bottom colored function row (orange, blue, grey SHIFT, red power)
     const botMats = [orangeMat, blueKeyMat, darkKeyMat, redKeyMat];
@@ -189,8 +184,10 @@ export class TSDDevice {
     this.laserDot.visible = false;
     this.scene.add(this.laserDot);
 
-    this.laserLight = new THREE.PointLight(0xff2222, 1.4, 2.2);
-    this.laserLight.visible = false;
+    // Keep the number of point lights fixed. Changing it recompiles all
+    // lit materials the first time a player presses the scan key.
+    this.laserLight = new THREE.PointLight(0xff2222, 0, 2.2);
+    this.laserLight.position.set(0, -100, 0);
     this.scene.add(this.laserLight);
   }
 
@@ -205,7 +202,8 @@ export class TSDDevice {
     if (!active || !hitPointWorld) {
       this.laserBeam.visible = false;
       this.laserDot.visible = false;
-      this.laserLight.visible = false;
+      this.laserLight.intensity = 0;
+      this.laserLight.position.set(0, -100, 0);
       return;
     }
     const origin = this.getEmitterWorldPos();
@@ -217,7 +215,7 @@ export class TSDDevice {
 
     this.laserDot.visible = true;
     this.laserDot.position.copy(hitPointWorld);
-    this.laserLight.visible = true;
+    this.laserLight.intensity = 1.4;
     this.laserLight.position.copy(hitPointWorld);
   }
 
@@ -464,12 +462,12 @@ export class TSDDevice {
     this.screenTex.needsUpdate = true;
   }
 
-  update(dt, walkSpeed, isHoldingItem, state, forceHide = false) {
+  update(dt, walkSpeed, isHoldingItem, refreshScreen, forceHide = false) {
     if (this.flashTimer > 0) {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0) {
         this.flashColor = null;
-        this.renderScreen(state);
+        refreshScreen();
       }
     }
 

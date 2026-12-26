@@ -1,8 +1,13 @@
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
 import { WAREHOUSE } from "./config.js";
+import { addBoxes, addContactShadow, addCorners, addSpill } from "./interior.js";
 import {
   createConcreteTexture,
+  createCeilingDeckTexture,
+  createLobbyPanelTexture,
+  createLockerTexture,
+  createHazardTexture,
   createRWBPenzaTexture,
   createSignTexture,
   createNameplateTexture,
@@ -11,6 +16,10 @@ import {
 
 function addWall(scene, world, physMats, x, y, z, w, h, d, mat) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const { uv } = mesh.geometry.attributes;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * Math.max(w, d) / 1.24, (y - h / 2 + uv.getY(i) * h) / 3.6);
+  }
   mesh.position.set(x, y, z);
   scene.add(mesh);
   const shape = new CANNON.Box(new CANNON.Vec3(w * 0.5, h * 0.5, d * 0.5));
@@ -32,33 +41,6 @@ export const LOBBY_COORDS = {
   warehouseReturnDoor: { x: -16.05, z: 17.8 },
 };
 
-// Sleek desktop-icon-style 3D glowing corner brackets around interactables (instead of bulky text boards!)
-function createCornerHighlight(w, h, d, color = 0x22c55e) {
-  const grp = new THREE.Group();
-  const mat = new THREE.MeshBasicMaterial({ color });
-  const len = Math.min(0.18, Math.min(w, h, d) * 0.28);
-  const t = 0.022;
-  const hw = w * 0.5 + 0.025;
-  const hh = h * 0.5 + 0.025;
-  const hd = d * 0.5 + 0.025;
-  for (const sx of [-1, 1]) {
-    for (const sy of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const bx = new THREE.Mesh(new THREE.BoxGeometry(len, t, t), mat);
-        bx.position.set(sx * (hw - len * 0.5), sy * hh, sz * hd);
-        grp.add(bx);
-        const by = new THREE.Mesh(new THREE.BoxGeometry(t, len, t), mat);
-        by.position.set(sx * hw, sy * (hh - len * 0.5), sz * hd);
-        grp.add(by);
-        const bz = new THREE.Mesh(new THREE.BoxGeometry(t, t, len), mat);
-        bz.position.set(sx * hw, sy * hh, sz * (hd - len * 0.5));
-        grp.add(bz);
-      }
-    }
-  }
-  return grp;
-}
-
 export class LobbyWing {
   constructor(scene, world, physMats) {
     this.scene = scene;
@@ -77,32 +59,31 @@ export class LobbyWing {
     this.buildLockerRoomProps();
     this.buildDealerNPC();
     this.buildKppGuardNPC();
-    this.buildWarehouseReturnDoor();
   }
 
   buildRooms() {
     const floorMat = new THREE.MeshStandardMaterial({
-      map: createConcreteTexture(8, 5),
+      map: createConcreteTexture(5, 5),
       color: 0xd8dce2,
       roughness: 0.55,
       metalness: 0.1,
     });
     const lockerFloorMat = new THREE.MeshStandardMaterial({
       map: createConcreteTexture(6, 5),
-      color: 0x4b5563,
-      roughness: 0.62,
+      color: 0x919fb4,
+      roughness: 0.42,
       metalness: 0.14,
     });
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.85 });
-    const lockerWallMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.78 });
-    const ceilMat = new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.85 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e1b24, roughness: 0.55 });
+    const panels = createLobbyPanelTexture();
+    const wallMat = new THREE.MeshStandardMaterial({ map: panels, roughness: 0.74 });
+    const lockerWallMat = new THREE.MeshStandardMaterial({ color: 0x8292ae, map: panels, roughness: 0.78 });
+    const ceilMat = new THREE.MeshStandardMaterial({ map: createCeilingDeckTexture(10, 5), roughness: 0.8 });
 
     // Floors (X: -44..-34 Foyer, -34..-22 Male Locker Room; Z: 9..19)
-    const foyerFloor = new THREE.Mesh(new THREE.BoxGeometry(10.4, 0.4, 10.4), floorMat);
+    const foyerFloor = new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 10.4), floorMat);
     foyerFloor.position.set(-39, -0.2, 14);
     this.scene.add(foyerFloor);
-    const lFloor = new THREE.Mesh(new THREE.BoxGeometry(12.4, 0.4, 10.4), lockerFloorMat);
+    const lFloor = new THREE.Mesh(new THREE.BoxGeometry(12, 0.4, 10.4), lockerFloorMat);
     lFloor.position.set(-28, -0.2, 14);
     this.scene.add(lFloor);
     // Single solid floor collider spanning -44.2..-21.8
@@ -117,16 +98,21 @@ export class LobbyWing {
     this.scene.add(ceil);
 
     // Ceiling lights
-    for (const [lx, lz, col] of [[-39, 14, 0xfff5e0], [-28, 12.5, 0xe8f4ff], [-28, 16.5, 0xfff0d4]]) {
-      const pt = new THREE.PointLight(col, 16, 15, 1.3);
+    const lamps = [], housings = [], halos = [];
+    for (const lx of [-41.5, -36.5, -31.8, -27.8, -23.8]) {
+      for (const lz of [11.4, 16.4]) {
+        housings.push([lx, 3.51, lz, 1.85, 0.16, 0.42]);
+        lamps.push([lx, 3.42, lz, 1.7, 0.04, 0.31]);
+        halos.push([lx, 3.38, lz, 3.85, 1.7]);
+      }
+    }
+    addBoxes(this.scene, new THREE.MeshStandardMaterial({ color: 0x1e2b39 }), housings);
+    addBoxes(this.scene, new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.45, 2.9) }), lamps);
+    addSpill(this.scene, 0xb9dbff, 0.36, halos, Math.PI / 2);
+    for (const [lx, lz, col] of [[-36.5, 11.4, 0xffe6c6], [-36.5, 16.4, 0xc3e6ff], [-31.8, 11.4, 0xe8f4ff], [-27.8, 16.4, 0xc3e5ff], [-23.8, 11.4, 0xffd5c2]]) {
+      const pt = new THREE.PointLight(col, 10, 6.4, 1.6);
       pt.position.set(lx, 3.25, lz);
       this.scene.add(pt);
-      const lamp = new THREE.Mesh(
-        new THREE.BoxGeometry(1.4, 0.08, 0.35),
-        new THREE.MeshBasicMaterial({ color: col })
-      );
-      lamp.position.set(lx, 3.55, lz);
-      this.scene.add(lamp);
     }
 
     // Perimeter walls
@@ -151,11 +137,13 @@ export class LobbyWing {
     );
     rwb.position.set(-39.0, 2.25, 9.06);
     this.scene.add(rwb);
+    addSpill(this.scene, 0xfc167d, 0.65, [[-39, 2.25, 9.04, 9, 3.6]]);
 
     // Brown L-shaped wooden benches (top wall + left wall!)
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.78 });
     const legMat = new THREE.MeshStandardMaterial({ color: 0x262930, metalness: 0.5, roughness: 0.5 });
     const makeBench = (x, z, w, d) => {
+      addContactShadow(this.scene, w + 0.8, d + 0.8, true).position.set(x, 0.013, z);
       const seat = new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, d), woodMat);
       seat.position.set(x, 0.46, z);
       this.scene.add(seat);
@@ -180,17 +168,17 @@ export class LobbyWing {
     makeBench(-39.0, 9.6, 8.6, 0.62); // North bench
     makeBench(-43.4, 14.0, 0.62, 8.2); // West bench
 
-    // Purple spawn carpet zone!
+    // Rubber entrance mat with a narrow magenta edge.
     const rug = new THREE.Mesh(
       new THREE.PlaneGeometry(4.4, 3.6),
-      new THREE.MeshBasicMaterial({ color: 0x9333ea, transparent: true, opacity: 0.72 })
+      new THREE.MeshStandardMaterial({ color: 0x392659, roughness: 0.98 })
     );
     rug.rotation.x = -Math.PI * 0.5;
     rug.position.set(-39.0, 0.015, 14.5);
     this.scene.add(rug);
     const rugBorder = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.65, 3.85),
-      new THREE.MeshBasicMaterial({ color: 0xff2ea6 })
+      new THREE.PlaneGeometry(4.51, 3.71),
+      new THREE.MeshStandardMaterial({ color: 0xe9289c })
     );
     rugBorder.rotation.x = -Math.PI * 0.5;
     rugBorder.position.set(-39.0, 0.012, 14.5);
@@ -224,8 +212,8 @@ export class LobbyWing {
     const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.24), aluMat);
     doorHandle.position.set(-34.28, 1.05, 11.9);
     this.scene.add(doorHandle);
-    const tapeMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
-    const tapeBar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 2.18), tapeMat);
+    const tapeMat = new THREE.MeshStandardMaterial({ map: createHazardTexture(4), roughness: 0.7 });
+    const tapeBar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.15, 2.18), tapeMat);
     tapeBar.position.set(-34.26, 1.38, 11.1);
     tapeBar.rotation.x = 0.24;
     this.scene.add(tapeBar);
@@ -255,6 +243,8 @@ export class LobbyWing {
     const topLed = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.04, 2.5), accentStripeMat);
     topLed.position.set(-34.2, 2.40, 15.3);
     this.scene.add(topLed);
+    addSpill(this.scene, 0x219eff, 0.38, [[-34.25, 2.42, 15.3, 4.7, 1.24]], 0, -Math.PI / 2);
+    addSpill(this.scene, 0x159dff, 0.28, [[-34.55, 0.014, 15.3, 3.6, 3.8]], -Math.PI / 2);
     const blueSign = new THREE.Mesh(
       new THREE.PlaneGeometry(1.95, 0.56),
       new THREE.MeshBasicMaterial({
@@ -265,14 +255,26 @@ export class LobbyWing {
     blueSign.rotation.y = -Math.PI * 0.5;
     this.scene.add(blueSign);
 
-    // Baseboard skirting + subtle WB wall accent stripe in Foyer
-    const skirtMat = new THREE.MeshStandardMaterial({ color: 0x1e1b24, roughness: 0.5 });
-    const skirtN = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.16, 0.06), skirtMat);
-    skirtN.position.set(-39, 0.08, 9.04);
-    this.scene.add(skirtN);
-    const wbStripe = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.08, 0.04), new THREE.MeshBasicMaterial({ color: 0xcb11ab }));
-    wbStripe.position.set(-39, 0.20, 9.05);
-    this.scene.add(wbStripe);
+    const trim = [
+      [-34.26, 0.17, 11.1, 0.025, 0.23, 2.06],
+      [-34.26, 1.91, 11.1, 0.025, 0.5, 1.8],
+      [-34.05, 0.018, 15.3, 0.52, 0.027, 2.6],
+      [-39, 1.18, 18.855, 0.055, 2.34, 0.04],
+    ];
+    for (const z of [14.03, 16.57]) trim.push([-34.11, 1.18, z, 0.16, 2.36, 0.04]);
+    for (const x of [-39.18, -38.82]) trim.push([x, 1.07, 18.825, 0.04, 0.53, 0.08]);
+    addBoxes(this.scene, aluMat, trim);
+    addBoxes(this.scene, darkFrameMat, [
+      [-34.28, 1.91, 11.1, 0.022, 0.425, 1.71],
+      [-34.16, 3.37, 14, 0.16, 0.14, 10],
+      [-34.16, 1.76, 12.88, 0.16, 3.5, 0.085],
+    ]);
+    addBoxes(this.scene, accentStripeMat, [
+      [-34.19, 1.23, 14.06, 0.03, 2.31, 0.02],
+      [-34.19, 1.23, 16.54, 0.03, 2.31, 0.02],
+      [-35.57, 0.01, 14.16, 2.42, 0.009, 0.054],
+      [-35.57, 0.01, 16.44, 2.42, 0.009, 0.054],
+    ]);
   }
 
   buildLockerRoomProps() {
@@ -284,7 +286,7 @@ export class LobbyWing {
       emissive: 0x22083d,
     });
 
-    // Two rows of grey lockers matching the user's hand-drawn scheme!
+    // One texture per bank for all the vents, number plates and handles.
     for (const rx of [-29.8, -26.2]) {
       const bank = new THREE.Mesh(new THREE.BoxGeometry(0.72, 2.1, 4.8), lockerMat);
       bank.position.set(rx, 1.05, 11.9);
@@ -296,15 +298,17 @@ export class LobbyWing {
       b.position.set(rx, 1.05, 11.9);
       this.world.addBody(b);
 
-      // Individual locker vent lines
-      for (let z = 9.9; z <= 13.9; z += 0.8) {
-        const vent = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.45, 0.14),
-          new THREE.MeshBasicMaterial({ color: 0x1e293b })
-        );
-        vent.position.set(rx - 0.37, 1.72, z);
-        vent.rotation.y = -Math.PI * 0.5;
-        this.scene.add(vent);
+      addContactShadow(this.scene, 1.65, 6.3, true).position.set(rx, 0.014, 11.9);
+      const isPersonalRow = rx === LOBBY_COORDS.personalLocker.x;
+      const doors = new THREE.MeshStandardMaterial({
+        map: createLockerTexture(isPersonalRow ? 5 : 6, isPersonalRow ? 1 : 7),
+        roughness: 0.43, metalness: 0.32,
+      });
+      for (const side of [-1, 1]) {
+        const face = new THREE.Mesh(new THREE.PlaneGeometry(isPersonalRow ? 3.67 : 4.8, 2.1), doors);
+        face.position.set(rx + side * 0.363, 1.05, isPersonalRow ? 11.335 : 11.9);
+        face.rotation.y = side * Math.PI / 2;
+        this.scene.add(face);
       }
     }
 
@@ -312,10 +316,17 @@ export class LobbyWing {
     const myL = new THREE.Mesh(new THREE.BoxGeometry(0.78, 2.12, 0.86), myLockerMat);
     myL.position.set(LOBBY_COORDS.personalLocker.x, 1.06, LOBBY_COORDS.personalLocker.z);
     this.scene.add(myL);
-    const myCorners = createCornerHighlight(0.84, 2.18, 0.92, 0x4ade80);
-    myCorners.position.copy(myL.position);
-    this.scene.add(myCorners);
-    this.lockerCorners = myCorners;
+    const myFace = new THREE.MeshStandardMaterial({
+      map: createLockerTexture(1, 6, true), roughness: 0.38, metalness: 0.23,
+    });
+    for (const side of [-1, 1]) {
+      const door = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 2.12), myFace);
+      door.position.set(side * 0.394, 0, 0);
+      door.rotation.y = side * Math.PI / 2;
+      myL.add(door);
+    }
+    this.lockerCorners = addCorners(this.scene, 0.84, 2.18, 0.92, { length: 0.18, thickness: 0.022, margin: 0.025 });
+    this.lockerCorners.position.copy(myL.position);
     this.lockerHitMeshes.push(myL);
 
     // Stylish industrial metallic KPP door leading to the main Warehouse Mezzanine!
@@ -335,6 +346,7 @@ export class LobbyWing {
     );
     wbAccent.position.set(-22.16, 2.18, 14.4);
     this.scene.add(wbAccent);
+    addSpill(this.scene, 0xff188e, 0.48, [[-22.19, 2.18, 14.4, 4.8, 1.55]], 0, -Math.PI / 2);
     const kppSign = new THREE.Mesh(
       new THREE.PlaneGeometry(2.1, 0.56),
       new THREE.MeshBasicMaterial({
@@ -351,6 +363,7 @@ export class LobbyWing {
   buildDealerNPC() {
     const g = new THREE.Group();
     g.position.set(LOBBY_COORDS.dealer.x, 0, LOBBY_COORDS.dealer.z);
+    addContactShadow(g, 1.55, 1.32);
     // Facing SE (+X, +Z) directly into the locker room from the corner next to lockers!
     g.rotation.y = -Math.PI * 0.78;
 
@@ -433,6 +446,7 @@ export class LobbyWing {
   buildKppGuardNPC() {
     const g = new THREE.Group();
     g.position.set(LOBBY_COORDS.kppGuard.x, 0, LOBBY_COORDS.kppGuard.z);
+    addContactShadow(g, 1.55, 1.32);
     g.rotation.y = Math.PI * 0.5; // facing West into locker room
 
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.72 });
@@ -468,14 +482,14 @@ export class LobbyWing {
   }
 
   // Return door inside main warehouse atrium -> back to Male Locker Room!
-  buildWarehouseReturnDoor() {
+  buildWarehouseReturnDoor(warehouseLayer) {
     const pos = LOBBY_COORDS.warehouseReturnDoor;
     const door = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 2.4, 2.2),
       new THREE.MeshStandardMaterial({ color: 0x1e222b, roughness: 0.42, metalness: 0.58 })
     );
     door.position.set(pos.x, 1.2, pos.z);
-    this.scene.add(door);
+    warehouseLayer.add(door);
 
     const sign = new THREE.Mesh(
       new THREE.PlaneGeometry(2.1, 0.56),
@@ -485,8 +499,14 @@ export class LobbyWing {
     );
     sign.position.set(pos.x + 0.1, 2.8, pos.z);
     sign.rotation.y = Math.PI * 0.5;
-    this.scene.add(sign);
+    warehouseLayer.add(sign);
     this.returnDoorHitMeshes.push(door, sign);
+  }
+
+  applyGraphicsQuality(q) {
+    this.scene.traverse((object) => {
+      if (object.isPointLight) object.visible = q !== "low";
+    });
   }
 
   update(dt, playerPos) {

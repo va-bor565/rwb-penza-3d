@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { addContactShadow } from "./interior.js";
 import { WAREHOUSE, FLOOR_H } from "./config.js";
 import { hasShelfLineOfSight, RACK_X_BANDS, RACK_Z_MIN, RACK_Z_MAX } from "./cameras.js";
 import {
@@ -56,8 +57,12 @@ function makeHead(mood, skin, hairColor, style = "short") {
   const grp = new THREE.Group();
   const faceMat = new THREE.MeshStandardMaterial({ map: createFaceTexture(mood, skin), roughness: 0.6 });
   const skinMat = new THREE.MeshStandardMaterial({ color: skin, roughness: 0.65 });
-  const headMats = [skinMat, skinMat, skinMat, skinMat, skinMat, faceMat]; // -Z is front (facing atrium!)
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.30, 0.28), headMats);
+  // The face (-Z) can change independently. Render the other five sides together.
+  const headGeo = new THREE.BoxGeometry(0.28, 0.30, 0.28);
+  headGeo.clearGroups();
+  headGeo.addGroup(0, 30, 0);
+  headGeo.addGroup(30, 6, 1);
+  const head = new THREE.Mesh(headGeo, [skinMat, faceMat]);
   head.userData = { liveFaceMat: faceMat, deadFaceMat: new THREE.MeshStandardMaterial({ map: createDeadFaceTexture(skin), roughness: 0.7 }) };
   grp.add(head);
   grp.userData.headMesh = head;
@@ -98,17 +103,6 @@ function addNameSprite(parent, name, sub = "", y = 2.08) {
   return sp;
 }
 
-function addContactShadow(parent, rx = 0.38, rz = 0.34) {
-  const sh = new THREE.Mesh(
-    new THREE.CircleGeometry(rx, 16),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false })
-  );
-  sh.rotation.x = -Math.PI * 0.5;
-  sh.scale.y = rz / rx;
-  sh.position.y = 0.015;
-  parent.add(sh);
-}
-
 export class WarehouseNPCs {
   constructor(scene) {
     this.scene = scene;
@@ -131,7 +125,7 @@ export class WarehouseNPCs {
     {
       const g = new THREE.Group();
       g.position.set(desk.x - 1.05, 0, desk.z + 1.05);
-      addContactShadow(g, 0.44, 0.38);
+      const shadow = addContactShadow(g, 1.65, 1.32);
 
       // Wider legs
       for (const sx of [-0.15, 0.15]) {
@@ -182,14 +176,14 @@ export class WarehouseNPCs {
       this.scene.add(blood);
 
       this.scene.add(g);
-      this.supervisors.push({ name: "Анжела", group: g, head, blood, deadTimer: 0, basePos: g.position.clone(), phase: 0.2 });
+      this.supervisors.push({ name: "Анжела", group: g, shadow, head, blood, deadTimer: 0, basePos: g.position.clone(), phase: 0.2 });
     }
 
     // 2. РАФАЭЛЬ — blond ("белобрысый"), grumpy angry face!
     {
       const g = new THREE.Group();
       g.position.set(desk.x + 0.0, 0, desk.z + 1.15);
-      addContactShadow(g, 0.36, 0.32);
+      const shadow = addContactShadow(g, 1.4, 1.18);
 
       for (const sx of [-0.11, 0.11]) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.78, 0.18), purpleMat);
@@ -226,14 +220,14 @@ export class WarehouseNPCs {
       this.scene.add(blood);
 
       this.scene.add(g);
-      this.supervisors.push({ name: "Рафаэль", group: g, head, blood, deadTimer: 0, basePos: g.position.clone(), phase: 1.6 });
+      this.supervisors.push({ name: "Рафаэль", group: g, shadow, head, blood, deadTimer: 0, basePos: g.position.clone(), phase: 1.6 });
     }
 
     // 3. КЛЕШНЯ — big red articulated crab claw instead of his right hand!
     {
       const g = new THREE.Group();
       g.position.set(desk.x + 1.05, 0, desk.z + 1.05);
-      addContactShadow(g, 0.36, 0.32);
+      const shadow = addContactShadow(g, 1.4, 1.18);
 
       for (const sx of [-0.11, 0.11]) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.78, 0.18), purpleMat);
@@ -293,6 +287,7 @@ export class WarehouseNPCs {
       this.supervisors.push({
         name: "Клешня",
         group: g,
+        shadow,
         head,
         blood,
         deadTimer: 0,
@@ -312,7 +307,7 @@ export class WarehouseNPCs {
     const hiVisMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
     const shoeMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.8 });
 
-    addContactShadow(g, 0.36, 0.32);
+    this.gbrShadow = addContactShadow(g, 1.4, 1.18);
 
     this.gbrLegL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.78, 0.18), darkMat);
     this.gbrLegL.position.set(-0.11, 0.42, 0);
@@ -426,14 +421,14 @@ export class WarehouseNPCs {
     this.shootableMeshes = [];
     this.supervisors.forEach((sup) => {
       sup.group.traverse((obj) => {
-        if (obj.isMesh) {
+        if (obj.isMesh && obj !== sup.shadow) {
           obj.userData.npcTarget = { type: "supervisor", obj: sup };
           this.shootableMeshes.push(obj);
         }
       });
     });
     this.gbrGroup.traverse((obj) => {
-      if (obj.isMesh) {
+      if (obj.isMesh && obj !== this.gbrShadow) {
         obj.userData.npcTarget = { type: "gbr" };
         this.shootableMeshes.push(obj);
       }
@@ -446,10 +441,11 @@ export class WarehouseNPCs {
     sup.deadTimer = 0;
     // +PI/2 puts feet near desk & torso/head toward +Z — clear of the back wall!
     sup.group.rotation.x = Math.PI * 0.5;
+    sup.shadow.visible = false;
     sup.group.rotation.y = 0;
     sup.group.position.set(sup.basePos.x, 0.22, sup.basePos.z + 0.65);
     const hm = sup.head.userData.headMesh;
-    if (hm) hm.material[5] = hm.userData.deadFaceMat;
+    if (hm) hm.material[1] = hm.userData.deadFaceMat;
     // Blood pool centered dead-on underneath torso & head!
     sup.blood.position.set(sup.basePos.x, 0.025, sup.basePos.z + 1.82);
     sup.blood.material.opacity = 0.88;
@@ -476,12 +472,13 @@ export class WarehouseNPCs {
     this.gbrBubble.visible = false;
     this.gbrCurrentBubble = "";
     this.gbrGroup.rotation.x = Math.PI * 0.5;
+    this.gbrShadow.visible = false;
     const gx = this.gbrGroup.position.x;
     const gz = this.gbrGroup.position.z;
     const gy = this.gbrGroup.position.y;
     this.gbrGroup.position.y = gy + 0.22;
     const hm = this.gbrHead.userData.headMesh;
-    if (hm) hm.material[5] = hm.userData.deadFaceMat;
+    if (hm) hm.material[1] = hm.userData.deadFaceMat;
     // Align blood directly beneath torso along rotated forward vector
     const fwdZ = Math.cos(this.gbrGroup.rotation.y) * 1.1;
     const fwdX = Math.sin(this.gbrGroup.rotation.y) * 1.1;
@@ -665,9 +662,10 @@ export class WarehouseNPCs {
           sup.deadState = "returning";
           sup.group.visible = true;
           sup.group.rotation.x = 0;
+          sup.shadow.visible = true;
           sup.group.position.set(-15.2, 0, 17.6);
           const hm = sup.head.userData.headMesh;
-          if (hm) hm.material[5] = hm.userData.liveFaceMat;
+          if (hm) hm.material[1] = hm.userData.liveFaceMat;
         }
         continue;
       }
@@ -692,6 +690,7 @@ export class WarehouseNPCs {
       }
 
       sup.group.position.y = Math.sin(t * 2.0 + sup.phase) * 0.014;
+      sup.shadow.position.y = 0.012 - sup.group.position.y;
       sup.head.rotation.y = Math.sin(t * 0.9 + sup.phase) * 0.22;
       if (sup.clawTop && sup.clawBot) {
         const snap = Math.abs(Math.sin(t * 3.1)) * 0.22;
@@ -726,9 +725,10 @@ export class WarehouseNPCs {
         this.gbrDeadState = "returning";
         this.gbrGroup.visible = true;
         this.gbrGroup.rotation.x = 0;
+        this.gbrShadow.visible = true;
         this.gbrGroup.position.set(-15.2, 0, 17.6);
         const hm = this.gbrHead.userData.headMesh;
-        if (hm) hm.material[5] = hm.userData.liveFaceMat;
+        if (hm) hm.material[1] = hm.userData.liveFaceMat;
       }
       return;
     }

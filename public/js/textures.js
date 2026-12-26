@@ -17,125 +17,190 @@ function makeTex(canvas, repeatX = 1, repeatY = 1, srgb = true) {
   return tex;
 }
 
-export function createGratedFloorTexture(rx = 16, ry = 12) {
-  const c = makeCanvas(256, 256);
-  const g = c.getContext("2d");
-  // Galvanized steel base matching mezzanine photos
-  g.fillStyle = "#8a8d89";
-  g.fillRect(0, 0, 256, 256);
+// Repeatable surface grain, independent of the game's random events.
+function grain(g, strength, seed = 41) {
+  const { width, height } = g.canvas;
+  const pixels = g.getImageData(0, 0, width, height);
+  const data = pixels.data;
+  for (let i = 0; i < data.length; i += 4) {
+    seed = Math.imul(1664525, seed) + 1013904223 | 0;
+    const d = ((seed >>> 24) / 255 - 0.5) * strength;
+    data[i] += d;
+    data[i + 1] += d;
+    data[i + 2] += d;
+  }
+  g.putImageData(pixels, 0, 0);
+}
 
-  // Ribbed grated grooves
-  for (let x = 0; x < 256; x += 16) {
-    g.fillStyle = "#626563";
-    g.fillRect(x, 0, 6, 256);
-    g.fillStyle = "#b0b2ad";
-    g.fillRect(x + 6, 0, 3, 256);
-    g.fillStyle = "#959894";
-    g.fillRect(x + 9, 0, 7, 256);
+function shadedRect(g, x, y, w, h, top, bottom) {
+  const grad = g.createLinearGradient(x, y, x, y + h);
+  grad.addColorStop(0, top);
+  grad.addColorStop(1, bottom);
+  g.fillStyle = grad;
+  g.fillRect(x, y, w, h);
+}
+
+// The raised edges, recessed slots and board joints share one height pattern.
+function deckTexture(heightMap) {
+  const g = makeCanvas(384, 384).getContext("2d");
+  g.fillStyle = heightMap ? "#929292" : "#7f8893";
+  g.fillRect(0, 0, 384, 384);
+  for (let y = 0; y < 384; y += 96) {
+    g.fillStyle = heightMap ? "#444" : "#414a58";
+    g.fillRect(0, y, 384, 2);
+    g.fillStyle = heightMap ? "#aaa" : "#adb4bd";
+    g.fillRect(0, y + 2, 384, 1);
+    for (let x = 0; x < 384; x += 32) {
+      for (let j = 0; j < 5; j++) {
+        const px = x + (j % 2 ? 17 : 1);
+        const py = y + 10 + j * 17;
+        g.fillStyle = heightMap ? "#c9c9c9" : "#abb3b9";
+        g.fillRect(px, py, 14, 6);
+        g.fillStyle = heightMap ? "#393939" : "#4b5560";
+        g.fillRect(px, py, 14, 4);
+      }
+    }
   }
-  // Cross tie bars
-  for (let y = 0; y < 256; y += 64) {
-    g.fillStyle = "rgba(70,72,70,0.45)";
-    g.fillRect(0, y, 256, 4);
-    g.fillStyle = "rgba(215,215,210,0.35)";
-    g.fillRect(0, y + 4, 256, 2);
+  g.fillStyle = heightMap ? "#424242" : "#434957";
+  g.fillRect(0, 0, 2, 384);
+  for (let y = 0; y < 384; y += 96) {
+    for (const x of [8, 376]) {
+      g.fillRect(x - 2, y + 5, 5, 5);
+      g.fillRect(x - 2, y + 86, 5, 5);
+    }
   }
-  // Subtle grime & scuffing
-  for (let i = 0; i < 450; i++) {
-    g.fillStyle = `rgba(55,50,42,${Math.random() * 0.08})`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 3 + Math.random() * 14, 2 + Math.random() * 6);
-  }
-  return makeTex(c, rx, ry);
+  grain(g, heightMap ? 4 : 15);
+  return g.canvas;
+}
+
+export function createGratedFloorTexture(rx = 16, ry = 12) {
+  return makeTex(deckTexture(false), rx, ry);
 }
 
 export function createGratedBumpTexture(rx = 16, ry = 12) {
-  const c = makeCanvas(128, 128);
-  const g = c.getContext("2d");
-  g.fillStyle = "#a0a0a0";
-  g.fillRect(0, 0, 128, 128);
-  for (let x = 0; x < 128; x += 8) {
-    g.fillStyle = "#2b2b2b";
-    g.fillRect(x, 0, 3, 128);
-    g.fillStyle = "#dcdcdc";
-    g.fillRect(x + 3, 0, 2, 128);
-  }
-  return makeTex(c, rx, ry, false);
+  return makeTex(deckTexture(true), rx, ry, false);
 }
 
 export function createConcreteTexture(rx = 10, ry = 10) {
-  const c = makeCanvas(256, 256);
-  const g = c.getContext("2d");
-  g.fillStyle = "#8d908b";
-  g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 2400; i++) {
-    const v = 115 + Math.floor(Math.random() * 48);
-    g.fillStyle = `rgba(${v},${v},${v - 4},0.16)`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 2 + Math.random() * 4, 2 + Math.random() * 4);
+  const g = makeCanvas(512, 512).getContext("2d");
+  g.fillStyle = "#808691";
+  g.fillRect(0, 0, 512, 512);
+  // Overlapping aggregate at different scales avoids a uniform sand effect.
+  for (const scale of [16, 64, 256]) {
+    const n = makeCanvas(scale, scale).getContext("2d");
+    n.fillStyle = "#808691";
+    n.fillRect(0, 0, scale, scale);
+    grain(n, 60, scale);
+    g.globalAlpha = 0.22;
+    g.drawImage(n.canvas, 0, 0, 512, 512);
   }
-  // Slab expansion joints
-  g.strokeStyle = "rgba(60,62,58,0.45)";
+  g.globalAlpha = 1;
+  g.strokeStyle = "#242c3938";
+  g.lineWidth = 9;
+  g.strokeRect(0, 0, 512, 512);
+  g.strokeStyle = "#252e3d";
   g.lineWidth = 2;
-  g.strokeRect(1, 1, 254, 254);
-  return makeTex(c, rx, ry);
+  g.strokeRect(0, 0, 512, 512);
+  g.strokeStyle = "#e3e7ed66";
+  g.lineWidth = 1;
+  g.strokeRect(2, 2, 508, 508);
+  grain(g, 25);
+  return makeTex(g.canvas, rx, ry);
 }
 
 export function createCeilingDeckTexture(rx = 14, ry = 14) {
-  const c = makeCanvas(256, 256);
-  const g = c.getContext("2d");
-  g.fillStyle = "#7a8086";
-  g.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 24) {
-    g.fillStyle = "#52575d";
-    g.fillRect(0, y, 256, 10);
-    g.fillStyle = "#a2a8ae";
-    g.fillRect(0, y + 10, 256, 3);
-    g.fillStyle = "#888e94";
-    g.fillRect(0, y + 13, 256, 11);
+  const g = makeCanvas(256, 256).getContext("2d");
+  for (let y = 0; y < 256; y += 32) {
+    shadedRect(g, 0, y, 256, 32, "#707a87", "#919ba6");
+    shadedRect(g, 0, y, 256, 9, "#3d495b", "#606c7b");
+    g.fillStyle = "#adb6bd";
+    g.fillRect(0, y + 9, 256, 2);
   }
-  return makeTex(c, rx, ry);
+  g.fillStyle = "#3e4859";
+  g.fillRect(0, 0, 2, 256);
+  return makeTex(g.canvas, rx, ry);
 }
 
-export function createCrateTexture(baseColor = "#2d3539", labelSeed = 1) {
-  const c = makeCanvas(256, 192);
-  const g = c.getContext("2d");
+function shippingLabel(g, x, y, seed) {
+  g.fillStyle = "#f3f1e7";
+  g.fillRect(x, y, 74, 46);
+  g.fillStyle = "#242639";
+  for (let i = 0; i < 62; i += 3) {
+    g.fillRect(x + 5 + i, y + 17, (i + seed) % 4 < 2 ? 1 : 2, 19);
+  }
+  g.font = "bold 11px monospace";
+  g.fillText("RWB 0" + seed, x + 5, y + 13);
+  g.fillRect(x + 5, y + 39, 43, 2);
+}
+
+// The lower half is reserved for the top/bottom of the instanced boxes.
+// Individual walls of the cart and pull-out drawers use only the front.
+export function createCrateTexture(baseColor = "#2d3539", labelSeed = 1, atlas = false) {
+  const g = makeCanvas(320, atlas ? 384 : 192).getContext("2d");
   g.fillStyle = baseColor;
-  g.fillRect(0, 0, 256, 192);
-
-  // Outer raised frame
-  g.strokeStyle = "rgba(255,255,255,0.12)";
-  g.lineWidth = 10;
-  g.strokeRect(8, 8, 240, 176);
-
-  // Vertical ribs
-  for (let x = 22; x < 236; x += 26) {
-    g.fillStyle = "rgba(0,0,0,0.28)";
-    g.fillRect(x, 22, 14, 148);
-    g.fillStyle = "rgba(255,255,255,0.06)";
-    g.fillRect(x + 14, 22, 4, 148);
-  }
-  // Horizontal perforations
-  for (let y = 34; y < 164; y += 22) {
-    g.fillStyle = "rgba(0,0,0,0.34)";
-    g.fillRect(20, y, 216, 7);
-  }
-  // Handle cutout at top
-  g.fillStyle = "rgba(0,0,0,0.65)";
-  g.fillRect(92, 14, 72, 20);
-
-  // White barcode label sticker (like photos 1 & 4)
-  if (labelSeed % 3 !== 0) {
-    const lx = 96;
-    const ly = 58 + (labelSeed % 2) * 14;
-    g.fillStyle = "#f4f5f0";
-    g.fillRect(lx, ly, 64, 52);
-    g.fillStyle = "#181818";
-    for (let bx = lx + 6; bx < lx + 56; bx += 4) {
-      g.fillRect(bx, ly + 8, Math.random() > 0.4 ? 2 : 1, 28);
+  g.fillRect(0, 0, 320, g.canvas.height);
+  shadedRect(g, 0, 0, 320, 192, "#ffffff23", "#04071852");
+  for (let x = 17; x < 300; x += 36) {
+    for (let y = 57; y < 166; y += 22) {
+      g.fillStyle = "#ffffff22";
+      g.fillRect(x, y + 2, 29, 15);
+      g.fillStyle = "#070b17d1";
+      g.fillRect(x, y, 29, 15);
     }
-    g.fillRect(lx + 10, ly + 40, 44, 5);
+    g.fillStyle = "#edf8ff44";
+    g.fillRect(x - 5, 28, 2, 147);
+    g.fillStyle = "#050b1a66";
+    g.fillRect(x - 2, 28, 2, 147);
   }
+  for (const y of [0, 16, 173]) {
+    g.fillStyle = baseColor;
+    g.fillRect(0, y, 320, 14);
+    shadedRect(g, 0, y, 320, 16, "#ffffff55", "#050b1c88");
+  }
+  g.fillStyle = "#0a1020";
+  g.beginPath();
+  g.roundRect(110, 23, 100, 25, 9);
+  g.fill();
+  g.lineWidth = 3;
+  g.strokeStyle = "#cadaee6b";
+  g.stroke();
+  if (labelSeed % 3 !== 0) shippingLabel(g, labelSeed % 2 ? 204 : 41, 79, labelSeed);
+  if (atlas) {
+    // Moulded rim and the shaded interior of the open crate.
+    shadedRect(g, 8, 199, 304, 178, "#070912eb", "#111927b0");
+    g.lineWidth = 3;
+    g.strokeRect(4, 195, 312, 185);
+  }
+  grain(g, 8);
+  return makeTex(g.canvas);
+}
 
-  return makeTex(c, 1, 1);
+export function createParcelTexture() {
+  const g = makeCanvas(320, 384).getContext("2d");
+  shadedRect(g, 0, 0, 320, 192, "#d5a974", "#aa764c");
+  g.fillStyle = "#c99862";
+  g.fillRect(0, 192, 320, 192);
+  g.fillStyle = "#88512e70";
+  g.fillRect(134, 0, 52, 48);
+  g.fillRect(134, 165, 52, 27);
+  g.fillRect(134, 192, 52, 192);
+  g.fillStyle = "#ffda9d6b";
+  g.fillRect(135, 0, 4, 48);
+  g.fillRect(135, 192, 4, 192);
+  g.fillStyle = "#65432b";
+  g.fillRect(159, 192, 2, 192);
+  g.strokeStyle = "#825b39";
+  g.lineWidth = 3;
+  g.strokeRect(1, 1, 318, 190);
+  shippingLabel(g, 210, 41, 8);
+  g.fillStyle = "#503e34";
+  g.font = "bold 38px Arial";
+  g.fillText("↑↑", 24, 136);
+  g.fillRect(23, 141, 42, 4);
+  g.font = "bold 17px monospace";
+  g.fillText("RWB   /   ПЗ", 169, 148);
+  grain(g, 18);
+  return makeTex(g.canvas);
 }
 
 // Royal blue corrugated gaylord ("гофра") texture matching photo 5
@@ -219,40 +284,35 @@ function drawSticker(g, x, y, w, h, tag) {
 }
 
 export function createSignTexture(title, subtitle = "", bg = "#1c1f24", fg = "#ffffff", border = "#cb11ab") {
-  const c = makeCanvas(512, 192);
-  const g = c.getContext("2d");
+  const g = makeCanvas(512, 192).getContext("2d");
   g.fillStyle = bg;
   g.fillRect(0, 0, 512, 192);
-  g.strokeStyle = border;
-  g.lineWidth = 14;
-  g.strokeRect(7, 7, 498, 178);
-
-  const maxW = 456;
-  const fitText = (txt, startSize, minSize = 22) => {
-    let sz = startSize;
-    while (sz > minSize) {
-      g.font = `bold ${sz}px 'Segoe UI', Arial, sans-serif`;
-      if (g.measureText(txt).width <= maxW) break;
-      sz -= 2;
-    }
-    return sz;
-  };
-
-  g.fillStyle = fg;
+  shadedRect(g, 0, 0, 512, 192, "#101c304a", "#04091499");
+  g.strokeStyle = "#9cacc266";
+  g.lineWidth = 3;
+  g.strokeRect(2, 2, 508, 188);
+  g.fillStyle = border;
+  g.fillRect(0, 0, 16, 192);
+  g.fillRect(16, 0, 74, 6);
+  for (let x = 446; x < 496; x += 17) {
+    g.beginPath();
+    g.moveTo(x, 180);
+    g.lineTo(x + 9, 159);
+    g.lineTo(x + 17, 159);
+    g.lineTo(x + 8, 180);
+    g.fill();
+  }
   g.textAlign = "center";
   g.textBaseline = "middle";
+  g.fillStyle = fg;
+  g.font = "900 " + (subtitle ? 78 : 101) + "px 'Segoe UI', sans-serif";
+  g.fillText(title, 260, subtitle ? 69 : 92, 443);
   if (subtitle) {
-    fitText(title, 72, 30);
-    g.fillText(title, 256, 76);
-    g.fillStyle = border === "#ff6b00" ? "#ffb366" : "#f5a6e6";
-    fitText(subtitle, 38, 18);
-    g.fillText(subtitle, 256, 140);
-  } else {
-    fitText(title, 68, 28);
-    g.fillText(title, 256, 98);
+    g.fillStyle = "#e1eaf5";
+    g.font = "700 39px 'Segoe UI', sans-serif";
+    g.fillText(subtitle, 258, 139, 417);
   }
-
-  const tex = new THREE.CanvasTexture(c);
+  const tex = new THREE.CanvasTexture(g.canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
@@ -642,22 +702,144 @@ export function createRWBPenzaTexture() {
 }
 
 export function createCorrugatedWallTexture(rx = 10, ry = 2) {
-  const c = makeCanvas(256, 256);
-  const g = c.getContext("2d");
-  g.fillStyle = "#4b515a";
-  g.fillRect(0, 0, 256, 256);
-  for (let x = 0; x < 256; x += 16) {
-    g.fillStyle = "#393e46";
-    g.fillRect(x, 0, 6, 256);
-    g.fillStyle = "#626a75";
-    g.fillRect(x + 6, 0, 3, 256);
-    g.fillStyle = "#525963";
-    g.fillRect(x + 9, 0, 7, 256);
+  const g = makeCanvas(384, 512).getContext("2d");
+  shadedRect(g, 0, 0, 384, 512, "#6f7f96", "#b3bfca");
+  g.fillStyle = "#3a485e";
+  g.fillRect(0, 371, 384, 141);
+  g.fillStyle = "#ae347d";
+  g.fillRect(0, 363, 384, 8);
+  for (let x = 0; x < 384; x += 24) {
+    g.fillStyle = "#17233936";
+    g.fillRect(x, 0, 7, 512);
+    g.fillStyle = "#fcfcff48";
+    g.fillRect(x + 7, 0, 3, 512);
+    for (const y of [12, 354, 499]) {
+      g.fillStyle = "#18223492";
+      g.fillRect(x + 14, y, 4, 4);
+    }
   }
-  // Subtle WB horizontal accent band at waist height
-  g.fillStyle = "rgba(18, 16, 24, 0.35)";
-  g.fillRect(0, 220, 256, 36);
-  return makeTex(c, rx, ry);
+  shadedRect(g, 0, 412, 384, 100, "#11152400", "#0b111caa");
+  shadedRect(g, 0, 0, 384, 86, "#0b111c88", "#11152400");
+  g.fillStyle = "#1b273c";
+  g.fillRect(0, 0, 3, 512);
+  grain(g, 9);
+  return makeTex(g.canvas, rx, ry);
+}
+
+export function createClerestoryTexture() {
+  const g = makeCanvas(768, 192).getContext("2d");
+  shadedRect(g, 0, 0, 768, 192, "#83bcf9", "#f7fbff");
+  g.fillStyle = "#233348";
+  for (let x = 0; x <= 768; x += 96) g.fillRect(x - 3, 0, 6, 192);
+  g.fillRect(0, 122, 768, 6);
+  g.strokeStyle = "#283648";
+  g.lineWidth = 19;
+  g.strokeRect(0, 0, 768, 192);
+  grain(g, 14);
+  return makeTex(g.canvas);
+}
+
+export function createRackBackTexture(repeat) {
+  const g = makeCanvas(256, 320).getContext("2d");
+  shadedRect(g, 0, 0, 256, 320, "#2c384b", "#586679");
+  g.strokeStyle = "#263244";
+  g.lineWidth = 8;
+  g.strokeRect(2, 2, 252, 316);
+  g.beginPath();
+  g.moveTo(4, 6);
+  g.lineTo(252, 314);
+  g.moveTo(4, 314);
+  g.lineTo(252, 6);
+  g.stroke();
+  g.strokeStyle = "#808ea2";
+  g.lineWidth = 3;
+  g.stroke();
+  g.fillStyle = "#162335";
+  g.fillRect(0, 284, 256, 14);
+  g.fillStyle = "#ed9833";
+  g.fillRect(0, 286, 256, 4);
+  return makeTex(g.canvas, repeat, 1);
+}
+
+export function createHazardTexture(repeat = 1) {
+  const g = makeCanvas(256, 64).getContext("2d");
+  g.fillStyle = "#ffb625";
+  g.fillRect(0, 0, 256, 64);
+  g.fillStyle = "#182033";
+  for (let x = -64; x < 256; x += 64) {
+    g.beginPath();
+    g.moveTo(x, 64);
+    g.lineTo(x + 32, 0);
+    g.lineTo(x + 64, 0);
+    g.lineTo(x + 32, 64);
+    g.fill();
+  }
+  grain(g, 26);
+  return makeTex(g.canvas, repeat, 1);
+}
+
+export function createLobbyPanelTexture() {
+  const g = makeCanvas(192, 512).getContext("2d");
+  shadedRect(g, 0, 0, 192, 512, "#8993a6", "#e0e6ea");
+  shadedRect(g, 0, 331, 192, 181, "#39485d", "#172235");
+  g.fillStyle = "#cf237c";
+  g.fillRect(0, 317, 192, 10);
+  g.fillStyle = "#202a4166";
+  g.fillRect(0, 0, 2, 512);
+  g.fillStyle = "#ffffff52";
+  g.fillRect(2, 0, 1, 512);
+  g.fillRect(0, 332, 192, 2);
+  g.fillStyle = "#182337";
+  g.fillRect(0, 0, 192, 13);
+  g.fillRect(0, 486, 192, 26);
+  for (const y of [26, 305, 346, 468]) {
+    for (const x of [10, 178]) {
+      g.fillStyle = "#23334470";
+      g.fillRect(x, y, 4, 4);
+    }
+  }
+  grain(g, 9);
+  return makeTex(g.canvas);
+}
+
+export function createLockerTexture(count, firstNumber, personal = false) {
+  const g = makeCanvas(192 * count, 512).getContext("2d");
+  g.fillStyle = "#131e2c";
+  g.fillRect(0, 0, g.canvas.width, 512);
+  for (let i = 0; i < count; i++) {
+    const x = i * 192;
+    shadedRect(g, x + 3, 5, 186, 492, personal ? "#b75bff" : "#abbaca", personal ? "#5823ac" : "#495871");
+    g.strokeStyle = "#e7f2ff88";
+    g.lineWidth = 2;
+    g.strokeRect(x + 6, 8, 180, 485);
+    g.fillStyle = personal ? "#ff4abb" : "#283a50";
+    g.fillRect(x + 4, 40, 184, 37);
+    g.fillStyle = "#ffffff";
+    g.font = "900 24px 'Segoe UI', sans-serif";
+    g.textAlign = "center";
+    g.fillText(personal ? "МОЙ ШКАФ" : String(firstNumber + i).padStart(3, "0"), x + 96, 67);
+    for (const base of [105, 407]) {
+      for (let j = 0; j < 5; j++) {
+        const y = base + j * 10;
+        g.fillStyle = "#ffffff66";
+        g.fillRect(x + 42, y + 2, 108, 6);
+        g.fillStyle = "#152236";
+        g.fillRect(x + 42, y, 108, 5);
+      }
+    }
+    g.fillStyle = "#202736";
+    g.fillRect(x + 143, 216, 26, 66);
+    g.fillStyle = "#d1d9e3";
+    g.fillRect(x + 149, 225, 14, 14);
+    g.fillRect(x + 149, 247, 6, 30);
+    g.fillStyle = "#101928";
+    g.fillRect(x + 154, 228, 4, 8);
+    for (const y of [113, 366]) {
+      shadedRect(g, x + 1, y, 11, 33, "#dce3e9", "#596271");
+    }
+  }
+  grain(g, 12);
+  return makeTex(g.canvas);
 }
 
 export function createSafetyPosterTexture(title, sub, color = "#cb11ab") {
