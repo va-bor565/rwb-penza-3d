@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
 import { WAREHOUSE } from "./config.js";
-import { addBoxes, addContactShadow, addSpill } from "./interior.js";
+import { addBoxes, addContactShadow, addCorners, addSpill } from "./interior.js";
 import {
   createConcreteTexture,
   createCeilingDeckTexture,
@@ -40,33 +40,6 @@ export const LOBBY_COORDS = {
   warehouseEntry: { x: -13.6, y: 0.05, z: 17.6, yaw: -Math.PI * 0.5 },
   warehouseReturnDoor: { x: -16.05, z: 17.8 },
 };
-
-// Sleek desktop-icon-style 3D glowing corner brackets around interactables (instead of bulky text boards!)
-function createCornerHighlight(w, h, d, color = 0x22c55e) {
-  const grp = new THREE.Group();
-  const mat = new THREE.MeshBasicMaterial({ color });
-  const len = Math.min(0.18, Math.min(w, h, d) * 0.28);
-  const t = 0.022;
-  const hw = w * 0.5 + 0.025;
-  const hh = h * 0.5 + 0.025;
-  const hd = d * 0.5 + 0.025;
-  for (const sx of [-1, 1]) {
-    for (const sy of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const bx = new THREE.Mesh(new THREE.BoxGeometry(len, t, t), mat);
-        bx.position.set(sx * (hw - len * 0.5), sy * hh, sz * hd);
-        grp.add(bx);
-        const by = new THREE.Mesh(new THREE.BoxGeometry(t, len, t), mat);
-        by.position.set(sx * hw, sy * (hh - len * 0.5), sz * hd);
-        grp.add(by);
-        const bz = new THREE.Mesh(new THREE.BoxGeometry(t, t, len), mat);
-        bz.position.set(sx * hw, sy * hh, sz * (hd - len * 0.5));
-        grp.add(bz);
-      }
-    }
-  }
-  return grp;
-}
 
 export class LobbyWing {
   constructor(scene, world, physMats) {
@@ -352,10 +325,8 @@ export class LobbyWing {
       door.rotation.y = side * Math.PI / 2;
       myL.add(door);
     }
-    const myCorners = createCornerHighlight(0.84, 2.18, 0.92, 0x4ade80);
-    myCorners.position.copy(myL.position);
-    this.scene.add(myCorners);
-    this.lockerCorners = myCorners;
+    this.lockerCorners = addCorners(this.scene, 0.84, 2.18, 0.92, { length: 0.18, thickness: 0.022, margin: 0.025 });
+    this.lockerCorners.position.copy(myL.position);
     this.lockerHitMeshes.push(myL);
 
     // Stylish industrial metallic KPP door leading to the main Warehouse Mezzanine!
