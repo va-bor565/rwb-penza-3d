@@ -112,6 +112,7 @@ export function createContactAO(renderer) {
   const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
   return {
+    sceneTarget: frame,
     render(scene, camera) {
       const { width, height } = renderer.domElement;
       frame.setSize(width, height);
